@@ -19,8 +19,20 @@ class ProfileStore(context: Context) {
     private val home=context.applicationContext.filesDir.absolutePath
     private val prefs = context.applicationContext.getSharedPreferences("prism-mobile", Context.MODE_PRIVATE)
     companion object {
-        private val lock = Any(); private const val ALIAS = "prism-mobile-profile-v1"
+        private val lock = Any(); private val keyLock=Any(); private const val ALIAS = "prism-mobile-profile-v1"
         fun sessionServers(session:JSONObject):List<String> {
+            session.optJSONObject("fullConfig")?.let {root ->
+                val servers=mutableListOf<String>();val proxies=root.optJSONArray("proxies") ?: JSONArray()
+                fun add(nodes:JSONArray){for(i in 0 until nodes.length())nodes.optJSONObject(i)?.optString("server")?.takeIf{it.isNotBlank()}?.let{servers.add(it)}}
+                add(proxies)
+                root.optJSONObject("proxy-providers")?.let {providers->for(key in providers.keys())providers.optJSONObject(key)?.optJSONArray("payload")?.let{add(it)}}
+                val dns=root.optJSONObject("dns")
+                fun upstream(v:Any?){when(v){is String->runCatching{java.net.URI(if(v.contains("://"))v else "udp://$v").host}.getOrNull()?.let{servers.add(it)};is JSONArray->for(i in 0 until v.length())upstream(v.opt(i))}}
+                for(key in listOf("nameserver","default-nameserver","proxy-server-nameserver","fallback"))upstream(dns?.opt(key))
+                dns?.optJSONObject("nameserver-policy")?.let {m->for(key in m.keys())upstream(m.opt(key))}
+                root.optJSONObject("hosts")?.let {hosts->servers.toList().forEach {name->val value=hosts.opt(name);if(value is String)servers.add(value)else if(value is JSONArray)for(i in 0 until value.length())servers.add(value.optString(i))}}
+                return servers.distinct()
+            }
             val upstreams=sessionServerEndpoints(session)
             val dns=session.optJSONObject("dns")
             if(dns?.optBoolean("enabled")!=true)return upstreams
@@ -47,13 +59,21 @@ class ProfileStore(context: Context) {
             }
         }
     }
-    private fun key(): SecretKey {
+    private fun key(): SecretKey = synchronized(keyLock) {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+        (store.getKey(ALIAS, null) as? SecretKey)?.let { return@synchronized it }
+        KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
             init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
         }.generateKey()
+    }
+    internal fun sealDocument(bytes:ByteArray):ByteArray {
+        val c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.ENCRYPT_MODE,key());return c.iv+c.doFinal(bytes)
+    }
+    internal fun openDocument(bytes:ByteArray):ByteArray {
+        require(bytes.size>=29){"加密配置文件无效"}
+        val c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.DECRYPT_MODE,key(),GCMParameterSpec(128,bytes.copyOfRange(0,12)))
+        return c.doFinal(bytes.copyOfRange(12,bytes.size))
     }
     fun load(): JSONObject = synchronized(lock) {
         val value = prefs.getString("profile", null) ?: return@synchronized normalize(JSONObject().put("nodes", JSONArray()).put("direct", JSONArray()).put("selected", 0))
@@ -79,7 +99,16 @@ class ProfileStore(context: Context) {
         save(state)
     }
     fun updateMode(mode:String)=synchronized(lock) {
-        requireIdle();require(mode in MobileDefaults.modes)
+        require(mode in MobileDefaults.modes)
+        if(FullConfigStore(appContext).meta().enabled){FullConfigStore(appContext).control("mode",JSONObject().put("mode",mode));return@synchronized}
+        if(PrismVpnService.stage=="已连接") {
+            val before=load().optString("mode","rule");val status=JSONObject(CoreBridge.status())
+            val result=JSONObject(CoreBridge.runtimeControl(JSONObject().put("action","mode").put("mode",mode).put("sessionId",status.getString("sessionId")).put("revision",status.getString("configRevision")).toString()))
+            check(!result.has("error")){result.optString("error")}
+            try{save(load().put("mode",mode))}catch(e:Exception){CoreBridge.runtimeControl(JSONObject().put("action","mode").put("mode",before).put("sessionId",status.getString("sessionId")).put("revision",result.getString("revision")).toString());throw e}
+            return@synchronized
+        }
+        requireIdle()
         save(load().put("mode",mode))
     }
     fun updateAppRouting(expected:String,next:JSONObject)=synchronized(lock) {
@@ -145,6 +174,7 @@ class ProfileStore(context: Context) {
     }
     fun session(): String = buildSession(load()).toString()
     private fun buildSession(profile:JSONObject):JSONObject {
+        if(FullConfigStore(appContext).meta().enabled)return FullConfigStore(appContext).session(profile)
         val nodes = profile.getJSONArray("nodes")
         require(nodes.length() > 0)
         val selected = profile.optInt("selected", 0).coerceIn(0, nodes.length()-1)

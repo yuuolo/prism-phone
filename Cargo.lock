@@ -1727,11 +1727,13 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64",
  "ipnet",
  "jni 0.21.1",
  "libc",
  "prism-core",
  "rcgen",
+ "regex",
  "rquickjs",
  "rustls",
  "serde",

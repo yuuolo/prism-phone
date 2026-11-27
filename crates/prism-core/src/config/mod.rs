@@ -90,6 +90,8 @@ pub struct ProxyConfig {
     pub obfs: Option<String>,
     pub obfs_password: Option<String>,
     pub udp: bool,
+    /// Mobile explicit UDP restriction; default preserves existing clients.
+    pub block_udp: bool,
     /// Outbound (proxy or group) used to reach this node's server
     /// (Clash `dialer-proxy`).
     pub dialer_proxy: Option<String>,
@@ -170,6 +172,8 @@ pub struct GroupConfig {
     pub interval: u64,
     /// url-test switch threshold in milliseconds.
     pub tolerance: u64,
+    #[serde(default = "default_balance_strategy")]
+    pub strategy: String,
     /// Mobile reloads can defer a fresh round to bound network-flap probing.
     pub health_initial_delay: u64,
     /// Mobile relay policy: refuse UDP instead of bypassing a TCP-only chain.
@@ -185,6 +189,7 @@ pub struct GroupConfig {
 }
 
 pub const DEFAULT_TEST_URL: &str = "https://www.gstatic.com/generate_204";
+fn default_balance_strategy()->String {"consistent-hashing".into()}
 
 impl GroupConfig {
     pub fn new(name: &str, kind: GroupKind, proxies: Vec<String>) -> Self {
@@ -195,6 +200,7 @@ impl GroupConfig {
             url: DEFAULT_TEST_URL.into(),
             interval: 300,
             tolerance: 50,
+            strategy: default_balance_strategy(),
             health_initial_delay: 1,
             block_udp: false,
             use_providers: Vec::new(),

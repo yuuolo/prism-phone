@@ -38,6 +38,7 @@ class MainActivity : Activity() {
     @Volatile private var busy = false
     private var nodeCount = 0
     private var hasConfiguredChain=false
+    private var hasFullConfig=false
     private var checkingUpdate = false
     private var darkCard = false
     private var routeMode="rule"
@@ -153,13 +154,15 @@ class MainActivity : Activity() {
     }
     private fun connectionPage() {
         val state=try {store.load()} catch (_: Exception) {label("无法读取加密配置，请检查本机存储后重新导入"); JSONObject().put("nodes",JSONArray())}
-        routeMode=state.optString("mode","rule")
+        val fullMeta=runCatching{FullConfigStore(this).meta()}.getOrNull()
+        hasFullConfig=fullMeta?.enabled ?: true
+        routeMode=if(hasFullConfig)fullMeta?.mode ?: "rule" else state.optString("mode","rule")
         card(true) {
         label("PRISM VPN",11f).apply {letterSpacing=.16f; setTextColor(Color.rgb(197,182,235))}
         status=label(PrismVpnService.stage,28f)
-        label("加密 DNS · "+AppRouting.parse(state.optJSONObject("appRouting"),packageName).summary(),13f).setTextColor(Color.rgb(215,204,237))
+        label((if(hasFullConfig) "完整配置 DNS · " else "加密 DNS · ")+AppRouting.parse(state.optJSONObject("appRouting"),packageName).summary(),13f).setTextColor(Color.rgb(215,204,237))
         val pool=MergedNodes.pool(state);val choices=pool.nodes;nodeCount=choices.size
-        hasConfiguredChain=state.optJSONObject("chain")?.optBoolean("enabled")==true
+        hasConfiguredChain=!hasFullConfig && state.optJSONObject("chain")?.optBoolean("enabled")==true
         val selectedId=state.getJSONArray("nodes").optJSONObject(state.optInt("selected"))?.optString("_id")
         val selected=pool.aliases[selectedId]?.optString("_id")
         val selectedIndex=choices.indexOfFirst {it.optString("_id")==selected}
@@ -169,24 +172,25 @@ class MainActivity : Activity() {
         spinner.contentDescription="选择节点"; spinner.setPadding(dp(12),0,dp(12),0)
         spinner.backgroundTintList=android.content.res.ColorStateList.valueOf(Color.WHITE)
         root.addView(spinner,LinearLayout.LayoutParams(-1,dp(52)).apply {topMargin=dp(10);bottomMargin=dp(10)}); nodes=spinner
-        val names=if(nodeCount==0) listOf("请先添加节点") else (if(offset==1) listOf("请选择池内节点") else emptyList())+choices.map {MergedNodes.display(it)}
+        val names=if(hasFullConfig)listOf("完整配置：${fullMeta?.name ?: "读取失败"}") else if(nodeCount==0) listOf("请先添加节点") else (if(offset==1) listOf("请选择池内节点") else emptyList())+choices.map {MergedNodes.display(it)}
         spinner.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,names).also {it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)}
         // Keep the selected node readable against the dark connection card.
         spinner.background=PrismStyle.shape(Color.WHITE,dp(12).toFloat())
-        if(nodeCount>0) spinner.setSelection(currentChoice)
+        if(nodeCount>0 && !hasFullConfig) spinner.setSelection(currentChoice)
         spinner.onItemSelectedListener=object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: AdapterView<*>?) {}
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                if(idle() && nodeCount>0 && position!=currentChoice && position-offset in choices.indices) {
+                if(!hasFullConfig && idle() && nodeCount>0 && position!=currentChoice && position-offset in choices.indices) {
                     runCatching {store.select(choices[position-offset].getString("_id"))}.onSuccess {currentChoice=position}.onFailure {message("节点选择未保存，请刷新后重试")}
                 }
             }
         }
-        if(state.optJSONObject("automatic")?.optBoolean("enabled")==true) label("已启用自动优选，连接使用候选池；此处保留手动选择。",12f)
+        if(!hasFullConfig && state.optJSONObject("automatic")?.optBoolean("enabled")==true) label("已启用自动优选，连接使用候选池；此处保留手动选择。",12f)
+        if(hasFullConfig)button("管理完整配置与代理组"){startActivity(Intent(this,GroupsActivity::class.java))}
         if(hasConfiguredChain) label("已启用链式代理，连接使用有序链路；此处保留手动选择。",12f)
         connect=button("连接") {
             if(!idle()) {startService(Intent(this,PrismVpnService::class.java).setAction(PrismVpnService.DISCONNECT))}
-            else if(nodeCount>0 || hasConfiguredChain) requestVpnConnection()
+            else if(nodeCount>0 || hasConfiguredChain || hasFullConfig) requestVpnConnection()
         }.apply {setTextColor(Color.WHITE); background=PrismStyle.shape(PrismStyle.purple,dp(16).toFloat()); minHeight=dp(62); textSize=17f}
         counters=label("↑ 0 B    ↓ 0 B")
         }
@@ -200,9 +204,9 @@ class MainActivity : Activity() {
         card {
             label("流量路由 · ${MobileDefaults.modeName(routeMode)}模式",19f)
             actions(*MobileDefaults.modes.map {mode ->MobileDefaults.modeName(mode) to {
-                if(editable()) runTask {store.updateMode(mode);"已切换到${MobileDefaults.modeName(mode)}模式"}
+                if(idle() || PrismVpnService.stage=="已连接") runTask {store.updateMode(mode);"已切换到${MobileDefaults.modeName(mode)}模式，新连接生效"}
             }}.toTypedArray())
-            label("规则：按顺序分流；全局：全部使用代理；直连：普通流量直接连接。广告拦截与代理加密 DNS 独立保留。修改须先断开。",12f)
+            label("规则按顺序匹配；全局使用 GLOBAL 组；直连让普通流量直接连接。模式可在运行中切换，既有连接保留原路径。广告和 DNS 按当前配置独立处理。",12f)
             button("编辑路由规则与模板") {startActivity(Intent(this,RoutingActivity::class.java))}
             val automatic=state.optJSONObject("automatic")
             val count=automatic?.let {MobileDefaults.candidates(state,it).length()} ?: 0
@@ -223,7 +227,7 @@ class MainActivity : Activity() {
         }
         label("按需测试当前节点，不在后台持续测速。",13f)
         }
-        card {label("DNS 隐私保护",18f); label("进入 VPN 的应用使用所选节点加密查询 DNS，当前版本阻断其 IPv6 目标。绕过 VPN 的应用使用系统网络，不受 Prism DNS、规则及广告拦截保护。",13f)}
+        card {label("DNS 隐私保护",18f); label(if(hasFullConfig) "完整配置使用其 DNS、出口与 IPv6 策略。绕过 VPN 的应用使用系统网络，不受 Prism DNS、规则及广告拦截保护。" else "进入 VPN 的应用使用所选节点加密查询 DNS，当前版本阻断其 IPv6 目标。绕过 VPN 的应用使用系统网络，不受 Prism DNS、规则及广告拦截保护。",13f)}
         updateStatus()
     }
     private fun requestVpnConnection() {
@@ -262,9 +266,9 @@ class MainActivity : Activity() {
         if(tab!=0) return
         status?.text=stage + if(PrismVpnService.detail.isEmpty()) "" else "\n${PrismVpnService.detail}"
         connect?.text=when(stage) {"已连接","正在连接" -> "断开"; "正在断开" -> "正在断开"; else -> "连接"}
-        connect?.isEnabled=stage!="正在断开" && (nodeCount>0 || hasConfiguredChain || !idle()) && (!busy || !idle())
+        connect?.isEnabled=stage!="正在断开" && (nodeCount>0 || hasConfiguredChain || hasFullConfig || !idle()) && (!busy || !idle())
         connect?.alpha=if(connect?.isEnabled==true) 1f else .5f
-        nodes?.isEnabled=idle() && nodeCount>0 && !busy
+        nodes?.isEnabled=idle() && nodeCount>0 && !busy && !hasFullConfig
         if(stage=="已连接") refreshDashboard()
         else {
             statsEpoch++; trafficRates.reset()
@@ -296,10 +300,12 @@ class MainActivity : Activity() {
                 val speed=if(rates==null) "速率采样中…" else "↑ ${formatBytes(rates.upload)}/s    ↓ ${formatBytes(rates.download)}/s"
                 val seconds=stats.getLong("uptimeMs")/1000
                 counters?.text="本次累计 ↑ ${formatBytes(upload)}    ↓ ${formatBytes(download)}"
-                val defaultTarget=when(stats.getString("defaultTarget")) {"DIRECT"->"直连";"REJECT"->"拒绝";else->stats.getString("nodeName")}
+                routeMode=stats.optString("mode",routeMode)
+                val defaultTarget=if(stats.optBoolean("fullConfig"))when(routeMode){"global"->"GLOBAL";"direct"->"DIRECT";else->stats.getString("defaultTarget")}else when(stats.getString("defaultTarget")) {"DIRECT"->"直连";"REJECT"->"拒绝";else->stats.getString("nodeName")}
                 dashboard?.text="内核运行中 · %02d:%02d:%02d\n%s\n活跃连接 %d\n策略：${MobileDefaults.modeName(routeMode)}模式 · %d 条启用规则\n当前出口：%s".format(
                     seconds/3600,seconds/60%60,seconds%60,speed,stats.getInt("connections"),stats.getInt("activeRules"),defaultTarget)
                 if(!stats.optBoolean("geodataValid",true)) dashboard?.append("\n地区数据校验失败，保留旧路由；请断开后更新地区数据。")
+                if(stats.optBoolean("fullConfig"))runCatching{FullConfigStore(this).meta().notice}.getOrNull()?.takeIf{it.isNotEmpty()}?.let{dashboard?.append("\n$it")}
                 stats.optJSONObject("networkRecovery")?.let {recovery->
                     when(recovery.optString("state")) {
                         "rebuilding"->dashboard?.append("\n网络配置正在重建…")
@@ -413,9 +419,9 @@ class MainActivity : Activity() {
         button("按应用分流") {startActivity(Intent(this,AppRoutingActivity::class.java))}
         button("自动优选节点") {startActivity(Intent(this,AutomaticActivity::class.java))}
         button("节点质量曲线") {startActivity(Intent(this,NodeQualityActivity::class.java))}
-        label("DNS："+if(state.optJSONObject("dns")?.optBoolean("enabled")==true) "自定义加密上游与策略" else "默认代理加密 DNS",13f)
-        button("DNS 高级设置") {startActivity(Intent(this,DnsSettingsActivity::class.java))}
-        button("完整配置与脚本 · 草稿预览") {startActivity(Intent(this,ConfigDocumentActivity::class.java))}
+        label("DNS："+if(FullConfigStore(this).meta().enabled) "按完整配置执行" else if(state.optJSONObject("dns")?.optBoolean("enabled")==true) "自定义加密上游与策略" else "默认代理加密 DNS",13f)
+        button("DNS 高级设置") {startActivity(Intent(this,if(FullConfigStore(this).meta().enabled)ConfigDocumentActivity::class.java else DnsSettingsActivity::class.java))}
+        button("完整配置与脚本") {startActivity(Intent(this,ConfigDocumentActivity::class.java))}
         button("地区数据与分类") {startActivity(Intent(this,GeoDataActivity::class.java))}
         button("广告域名拦截") {startActivity(Intent(this,AdblockActivity::class.java))}
         button("链式代理设置") {startActivity(Intent(this,ChainActivity::class.java))}

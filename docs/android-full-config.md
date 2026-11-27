@@ -35,3 +35,24 @@ Android 依赖启用 QuickJS `bindgen`，因为上游没有预生成 Android 绑
 较早的 CI 45769632276 对应 `d8dc54a`，构建成功，设备任务在 YAML 补强后被主动取消，不能算作整轮通过。其 Android 17 已完成的 31 项前台测试仅为旧提交的部分证据，不替代最终 CI。先前本地 Android 17 页面首次显示慢导致的失败仍按上文保留，不宣称其根因已解决。
 
 本轮没有创建 Release、更新清单或修改公开通道，仍公开 Beta.9。code 16 尚未进行原签名包的真实覆盖升级，本轮不沿用 code 14 的升级结果；发布前须重新验收。无真机长时、厂商切网或耗电新证据。当前仍是完整配置第一阶段，providers 获取与缓存、sing-box、真正运行应用/热重载及其余高级目标继续开发。
+
+## 2026-11-27 运行配置开发记录（未完成整轮验收）
+
+当前私有候选递增至 code 17，版本名称仍为 Beta.10，尚未发布。以下代码不属于上面 code 16 的已验收 CI：
+
+- 外部 providers 在启用前解析为不可变 inline 快照。支持 HTTPS 获取和显式导入文件，文件声明中的路径不交给内核读取；单项 4 MiB、总内容 16 MiB，失败保留原配置。下载代理暂仅支持 DIRECT，不支持自定义请求头。
+- 活跃配置、源文档、脚本和缓存保存到独立的 AES-GCM 文件，继续使用原 Android Keystore 别名；旧节点及偏好数据保留。草稿与活跃快照分开，磁盘与运行中修改使用版本冲突检查。
+- checked Hub 重载在候选构造失败时保留原内核；成功后新连接使用新规则，已有连接保留原路径。网络重建读取最新配置。支持运行中模式与选择修改、代理组检测、consistent-hashing 和 round-robin。
+- Android PACKAGE-NAME / UID 规则使用系统连接归属或 API 26 的受限 socket 表查询；无法确认归属时拒绝对应接管流量，不把 PC 进程路径作为 Android 应用规则。
+- 完整配置 DNS 支持 DoH/DoT、上游策略、fallback、hosts 和显式 IPv6。UDP/TCP 上游必须设置 `prism-allow-plain-dns: true`；普通查询固定经过有效代理目标，引导上游必须为 IP 字面地址。DIRECT 查询 detour 和其他未支持语义明确拒绝。
+- MRS 限制解压后内容、条目与 zstd 预声明窗口。节点 `udp: false` 和组 `disable-udp` 在出口强制执行；旧节点生成完整配置时不把缺省 UDP 开关转成禁止。
+
+当前本地主机回归：手机 Rust 42 项单元、4 项文档、6 项脚本、6 项完整配置集成均通过；共享内核 91 项单元和 2 项 MRS 集成通过。真实 TCP 夹具验证两个不同代理出口、轮询位置跨重载保留、原流不被中断、无效重载保持旧内核。Kotlin JVM 测试及 Android 测试代码编译通过。新增 Android 端文件存储/导入测试的执行结果另行记录，不能把编译成功算作设备验收。
+
+本地最终增补至 8 项完整配置 Rust 集成，增加 UDP 强制拒绝和 classical AND/no-resolve/反向端口范围校验。双架构原生库重建、Debug/Release 和双 Lint 通过（Debug Lint 0 errors、33 warnings）。API 26 与 API 37 分别完整通过 `FullConfigStoreTest` 3 项及 `FullRuntimeTest` 1 项，原始记录为 `artifacts/full-runtime-api26-final.log`（1.585 秒）和 `artifacts/full-runtime-api37-final.log`（2.987 秒）；后者实测 PAGE_SIZE 16384。
+
+设备专项验证实际 Keystore 加密与篡改拒绝、文件 provider 显式导入/启用且不自动连接，及真实 TUN 的独立 SOCKS 出口选择。UID 白名单必须先使实际 socket 成功，再验证 UID 拒绝，避免把“归属未知而拒绝”误当 UID 匹配成功；移除规则后恢复可用。无效配置保持运行版本，手动网络变更信号后的重建继续拒绝新配置指定的目标，原进程/会话不变。这次不是系统 Wi-Fi/蜂窝真实切换或长时后台验收，也没有验证公网 TLS/DNS 链路。
+
+API 26 首轮连接计数断言把额外连接误判为出口错误，保留于 `artifacts/full-runtime-api26-first-failure.log`；改为检查确实使用首出口以及第二出口尚未使用后，完整专项通过。API 37 重启后首次 instrumentation 找不到目标包，重新安装同一 Debug APK 后通过，保留启动错误和 logcat，不宣称产品根因修复。
+
+仍待完成：sing-box 严格转换；完整运行模式的系统真实切网及包名/共享 UID 扩展专项；DNS/IPv6 实际链路；providers 网络更新及停止后取消；整轮 CI、原签名覆盖升级。高级协议与其他移动平台继续暂停。以上尚不能作为发布或稳定版完成的依据。

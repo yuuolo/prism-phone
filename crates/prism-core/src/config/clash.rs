@@ -105,6 +105,7 @@ pub fn parse_proxy(m: &Mapping) -> Result<ProxyConfig> {
         obfs: s(m, "obfs"),
         obfs_password: s(m, "obfs-password"),
         udp: b(m, "udp"),
+        block_udp: b(m,"prism-block-udp"),
         dialer_proxy: s(m, "dialer-proxy").filter(|x| !x.is_empty()),
         congestion: s(m, "congestion-controller"),
         udp_relay_mode: s(m, "udp-relay-mode"),
@@ -261,6 +262,8 @@ pub fn parse(v: &Value) -> Result<Profile> {
             gc.health_initial_delay = n(m, "prism-health-initial-delay").unwrap_or(1).clamp(1,3600);
             gc.block_udp = b(m,"prism-block-udp");
             gc.use_providers = list(m, "use");
+            gc.strategy=s(m,"strategy").unwrap_or_else(||"consistent-hashing".into());
+            if gc.kind==GroupKind::LoadBalance && !matches!(gc.strategy.as_str(),"consistent-hashing"|"round-robin") {p.warnings.push(format!("group {name}: unsupported balance strategy"));}
             gc.filter = s(m, "filter").filter(|f| !f.is_empty());
             gc.exclude_filter = s(m, "exclude-filter").filter(|f| !f.is_empty());
             p.groups.push(gc);
@@ -378,6 +381,7 @@ pub fn emit_proxy(p: &ProxyConfig) -> Value {
     let mut m = Mapping::new();
     put(&mut m, "name", p.name.clone());
     put(&mut m, "type", kind.clash_type());
+    if p.block_udp {put(&mut m,"prism-block-udp",true);}
     put(&mut m, "server", p.server.clone());
     put(&mut m, "port", p.port as u64);
     put_opt(&mut m, "username", &p.username);
@@ -499,6 +503,7 @@ pub fn emit(p: &Profile) -> Value {
                 if gc.kind == GroupKind::UrlTest {
                     put(&mut m, "tolerance", gc.tolerance);
                 }
+                if gc.kind==GroupKind::LoadBalance {put(&mut m,"strategy",gc.strategy.clone());}
             }
             Value::Mapping(m)
         })

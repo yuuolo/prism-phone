@@ -24,9 +24,12 @@ struct NodeHealth {
     history: VecDeque<DelayRecord>,
     inherited_alive: Option<bool>,
 }
-#[derive(Default)]
 pub struct DelayStore {
     map: Mutex<HashMap<String, NodeHealth>>,
+    probes: tokio::sync::Semaphore,
+}
+impl Default for DelayStore {
+    fn default() -> Self { Self { map: Default::default(), probes: tokio::sync::Semaphore::new(8) } }
 }
 
 impl DelayStore {
@@ -68,6 +71,8 @@ impl DelayStore {
 /// Measures the time for a full HTTP(S) request through `name` (including
 /// the proxy handshake), records it and returns milliseconds.
 pub async fn url_test(reg: &Registry, name: &str, url: &str, timeout: Duration) -> std::io::Result<u16> {
+    // Queue time isn't a node failure or part of the measured latency.
+    let _permit = reg.delays.probes.acquire().await.map_err(|_| other("probe queue closed"))?;
     let res = tokio::time::timeout(timeout, request(reg, name, url)).await;
     let res = match res {
         Ok(r) => r,

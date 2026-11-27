@@ -15,6 +15,7 @@ pub struct DirectRule {
 }
 #[derive(Serialize, Deserialize)]
 pub struct Session {
+    #[serde(default)]
     pub node: ProxyConfig,
     #[serde(default)]
     pub direct: Vec<DirectRule>,

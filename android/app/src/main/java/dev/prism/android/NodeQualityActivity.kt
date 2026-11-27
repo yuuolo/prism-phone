@@ -101,7 +101,7 @@ class NodeQualityActivity:Activity() {
     override fun onDestroy(){main.removeCallbacksAndMessages(null);io.shutdown();super.onDestroy()}
 }
 
-private class QualityChart(context:Context,private val points:List<QualityPoint>,description:String):View(context) {
+internal class QualityChart(context:Context,private val points:List<QualityPoint>,description:String):View(context) {
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
     init{contentDescription=description;importantForAccessibility=IMPORTANT_FOR_ACCESSIBILITY_YES}
     override fun onDraw(canvas:Canvas){

@@ -4,6 +4,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::io;
 use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicUsize,Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -18,12 +19,13 @@ pub struct ProxyGroup {
     reg: RegistryCell,
     /// Relay: the last chain built, keyed by its hop names.
     chain: Mutex<Option<(Vec<String>, Arc<dyn Outbound>)>>,
+    cursor: AtomicUsize,
 }
 
 impl ProxyGroup {
     pub fn new(cfg: GroupConfig, reg: RegistryCell) -> Self {
         let first = cfg.proxies.first().cloned().unwrap_or_else(|| "DIRECT".into());
-        ProxyGroup { cfg, selected: RwLock::new(first), reg, chain: Mutex::new(None) }
+        ProxyGroup { cfg, selected: RwLock::new(first), reg, chain: Mutex::new(None),cursor:AtomicUsize::new(0) }
     }
 
     pub fn kind(&self) -> GroupKind {
@@ -72,9 +74,8 @@ impl ProxyGroup {
                 // Sticky per destination host so sites keep one exit IP.
                 let alive: Vec<&String> = self.cfg.proxies.iter().filter(|p| self.alive(p)).collect();
                 let pool: Vec<&String> = if alive.is_empty() { self.cfg.proxies.iter().collect() } else { alive };
-                let mut h = DefaultHasher::new();
-                target.host().hash(&mut h);
-                pool.get((h.finish() as usize) % pool.len().max(1))?.to_string()
+                let index=if self.cfg.strategy=="round-robin" {self.cursor.fetch_add(1,Ordering::Relaxed)}else{let mut h=DefaultHasher::new();target.host().hash(&mut h);h.finish() as usize};
+                pool.get(index % pool.len().max(1))?.to_string()
             }
             _ => self.now(),
         };
@@ -86,6 +87,9 @@ impl ProxyGroup {
         if matches!(self.cfg.kind,GroupKind::Select|GroupKind::UrlTest) && self.cfg.proxies.iter().any(|p|p==name) {
             *self.selected.write().unwrap()=name.to_owned();
         }
+    }
+    pub fn inherit_cursor(&self,old:&ProxyGroup) {
+        if self.cfg.kind==GroupKind::LoadBalance&&old.cfg.kind==self.cfg.kind&&old.cfg.strategy==self.cfg.strategy&&old.cfg.proxies==self.cfg.proxies {self.cursor.store(old.cursor.load(Ordering::Relaxed),Ordering::Relaxed);}
     }
 
     /// Relay: the members resolved to nodes, the last one rebuilt to dial

@@ -24,11 +24,13 @@ serde_yaml = "0.9"
 ipnet = "2"
 sha2 = "0.10"
 url = "2"
+regex = "1"
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
 rquickjs = { version = "=0.14.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+base64 = "0.22"
 tokio = { version = "1", features = ["test-util"] }
 async-trait = "0.1"
 rcgen = "0.13"

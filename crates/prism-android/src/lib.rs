@@ -5,6 +5,8 @@ pub mod chain;
 pub mod connections;
 pub mod diagnostics;
 pub mod document;
+pub mod full;
+pub mod full_dns;
 pub mod dns;
 #[cfg(target_os = "android")]
 mod engine;

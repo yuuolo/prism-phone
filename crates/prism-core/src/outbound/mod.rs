@@ -74,6 +74,7 @@ impl Registry {
     /// outbound plus the chain of names, rule target first.
     pub fn resolve(&self, name: &str, target: &Address) -> io::Result<(Arc<dyn Outbound>, Vec<String>)> {
         let mut out = self.get(name).ok_or_else(|| crate::common::other(format!("unknown proxy {name}")))?;
+        let mut block_udp=out.as_group().is_some_and(|g|g.cfg.block_udp);
         let mut chain = vec![name.to_string()];
         for _ in 0..16 {
             // A relay group dials its chain itself.
@@ -83,6 +84,7 @@ impl Registry {
             let next = next.ok_or_else(|| crate::common::other(format!("group {} has no usable member", out.name())))?;
             chain.push(next.name().to_string());
             out = next;
+            block_udp|=out.as_group().is_some_and(|g|g.cfg.block_udp);
         }
         if let Some(group)=out.as_group().filter(|g|g.kind()==crate::config::GroupKind::Relay) {
             // Fixed protocol-node relays have an unambiguous wire order. The
@@ -91,6 +93,10 @@ impl Registry {
                 chain.extend(group.members().iter().cloned());
             }
         }
+        if out.as_group().is_some_and(|g|g.kind()!=crate::config::GroupKind::Relay) {
+            return Err(crate::common::other("proxy group cycle or depth limit"));
+        }
+        if block_udp {out=Arc::new(TcpOnly(out));}
         Ok((out, chain))
     }
 }
@@ -110,6 +116,18 @@ pub type RegistryCell = Arc<RegistryLink>;
 /// Builds a protocol outbound that reaches its server through `dialer`.
 /// Errors mean "unsupported by prism-core".
 pub fn build_proxy(p: &ProxyConfig, dialer: Dialer) -> anyhow::Result<Arc<dyn Outbound>> {
+    let out=build_proxy_inner(p,dialer)?;
+    Ok(if p.block_udp {Arc::new(TcpOnly(out))} else {out})
+}
+struct TcpOnly(Arc<dyn Outbound>);
+#[async_trait]
+impl Outbound for TcpOnly {
+    fn name(&self)->&str{self.0.name()}
+    fn api_type(&self)->&'static str{self.0.api_type()}
+    fn as_group(&self)->Option<&ProxyGroup>{self.0.as_group()}
+    async fn connect(&self,target:&Address)->io::Result<BoxedStream>{self.0.connect(target).await}
+}
+fn build_proxy_inner(p: &ProxyConfig, dialer: Dialer) -> anyhow::Result<Arc<dyn Outbound>> {
     let transports = matches!(p.kind(), ProxyKind::Vless | ProxyKind::Trojan | ProxyKind::Vmess);
     if !transports && p.network.as_deref().is_some_and(|n| n != "tcp") {
         anyhow::bail!("{}: transport {} is not supported by prism-core", p.name, p.network.as_deref().unwrap());

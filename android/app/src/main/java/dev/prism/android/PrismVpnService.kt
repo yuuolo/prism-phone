@@ -11,6 +11,10 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 class PrismVpnService : VpnService() {
+    private var providerRefresh:ProviderRefresh?=null
+    @Suppress("unused")
+    fun lookupAppOwner(protocol:Int,local:String,localPort:Int,remote:String,remotePort:Int):String=
+        SocketOwners.lookup(this,protocol,local,localPort,remote,remotePort)
     companion object {
         const val CONNECT = "dev.prism.android.CONNECT"
         const val DISCONNECT = "dev.prism.android.DISCONNECT"
@@ -125,6 +129,7 @@ class PrismVpnService : VpnService() {
                 main.post {
                     if (ticket == generation.get() && !destroyed) {
                         publish("已连接"); observeNetworks(); main.removeCallbacks(trafficTick); main.post(trafficTick)
+                        providerRefresh?.close();providerRefresh=ProviderRefresh(this){!destroyed&&visibleService===this&&activeCoreTicket==ticket&&generation.get()==ticket&&stage=="已连接"}
                     }
                 }
             } catch (error: Throwable) {
@@ -240,6 +245,7 @@ class PrismVpnService : VpnService() {
         }
     }
     private fun cleanup() {
+        providerRefresh?.close();providerRefresh=null
         activeCoreTicket=-1
         if(nativeOwner===this) {
             runCatching {val final=CoreBridge.stopAndTraffic(); trafficRecorder?.capture(final)}

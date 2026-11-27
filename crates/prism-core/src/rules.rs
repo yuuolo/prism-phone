@@ -16,6 +16,10 @@ use crate::geo::{self, DomainSet, IpSet};
 use crate::tunnel::{Metadata, Network};
 
 enum Cond {
+    NoResolve(Box<Cond>),
+    Package(String),
+    Uid(u32),
+    AppUnknown(bool),
     Domain(String),
     Suffix(String),
     Keyword(String),
@@ -53,6 +57,12 @@ fn normalize_path(p: &str) -> String {
 }
 
 impl Cond {
+    fn needs_apps(&self)->bool {match self {
+        Cond::NoResolve(c)=>c.needs_apps(),
+        Cond::Package(_)|Cond::Uid(_)|Cond::AppUnknown(_)=>true,
+        Cond::RuleSet(rs)=>matches!(&rs.matcher,SetMatcher::Classical(c) if c.iter().any(Cond::needs_apps)),
+        Cond::And(c)|Cond::Or(c)=>c.iter().any(Cond::needs_apps),Cond::Not(c)=>c.needs_apps(),_=>false,
+    }}
     fn needs_ip(&self) -> bool {
         match self {
             Cond::GeoIp(_) | Cond::Private | Cond::Cidr(_) => true,
@@ -65,6 +75,7 @@ impl Cond {
 
     fn needs_process(&self) -> bool {
         match self {
+            Cond::NoResolve(c)=>c.needs_process(),
             Cond::ProcessName(_) | Cond::ProcessPath(_) | Cond::ProcessNameRegex(_) | Cond::ProcessPathRegex(_) => true,
             Cond::RuleSet(rs) => rs.needs_process,
             Cond::And(c) | Cond::Or(c) => c.iter().any(Cond::needs_process),
@@ -77,6 +88,10 @@ impl Cond {
         let host = meta.dst.domain();
         let in_ports = |v: &[(u16, u16)], p: u16| v.iter().any(|(a, b)| p >= *a && p <= *b);
         match self {
+            Cond::NoResolve(c)=>c.matches(meta,ip),
+            Cond::Package(p)=>meta.app.as_ref().is_some_and(|a|a.packages.contains(p)),
+            Cond::Uid(uid)=>meta.app.as_ref().is_some_and(|a|a.uid==*uid),
+            Cond::AppUnknown(packages)=>meta.inbound=="Tun" && (meta.app.is_none()||(*packages && meta.app.as_ref().is_some_and(|a|a.packages.is_empty()))),
             Cond::Domain(d) => host == Some(d.as_str()),
             Cond::Suffix(s) => host.is_some_and(|h| h == s || (h.ends_with(s.as_str()) && h[..h.len() - s.len()].ends_with('.'))),
             Cond::Keyword(k) => host.is_some_and(|h| h.contains(k.as_str())),
@@ -113,6 +128,9 @@ impl Cond {
 /// `Some(None)` = invalid payload.
 fn simple_cond(kind: &str, p: &str) -> Option<Option<Cond>> {
     Some(match kind {
+        "PACKAGE-NAME"=>if !p.is_empty()&&p.len()<=255&&p.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'.'||c==b'_'){Some(Cond::Package(p.into()))}else{None},
+        "UID"=>p.parse().ok().map(Cond::Uid),
+        "APP-UNKNOWN"=>match p {"package"=>Some(Cond::AppUnknown(true)),"uid"=>Some(Cond::AppUnknown(false)),_=>None},
         "DOMAIN" => Some(Cond::Domain(p.to_ascii_lowercase())),
         "DOMAIN-SUFFIX" => Some(Cond::Suffix(p.trim_start_matches('.').to_ascii_lowercase())),
         "DOMAIN-KEYWORD" => Some(Cond::Keyword(p.to_ascii_lowercase())),
@@ -176,11 +194,12 @@ impl RuleSet {
             _ => {
                 let mut conds = Vec::new();
                 for e in entries {
-                    let mut parts = e.splitn(3, ',').map(str::trim);
-                    let kind = parts.next().unwrap_or_default().to_ascii_uppercase();
-                    let payload = parts.next().unwrap_or_default();
-                    match simple_cond(&kind, payload) {
-                        Some(Some(c)) => conds.push(c),
+                    let parts=crate::config::split_rule(e);
+                    let kind=parts.first().copied().unwrap_or("").to_ascii_uppercase();
+                    let payload=parts.get(1).copied().unwrap_or("");
+                    let cond=classical_cond(&kind,payload,0).and_then(|c|match parts.get(2).copied(){None if parts.len()==2=>Some(c),Some("no-resolve") if parts.len()==3=>Some(Cond::NoResolve(Box::new(c))),_=>None});
+                    match cond {
+                        Some(c) => conds.push(c),
                         _ => bad += 1,
                     }
                 }
@@ -202,6 +221,15 @@ impl RuleSet {
         };
         RuleSet { matcher, needs_ip, needs_process, len }
     }
+}
+
+fn classical_cond(kind:&str,payload:&str,depth:usize)->Option<Cond> {
+    if depth>16{return None}
+    if matches!(kind,"AND"|"OR"|"NOT") {
+        let parts=logical_parts(payload)?;if parts.is_empty(){return None}
+        let mut conditions=Vec::new();for(k,v)in parts {conditions.push(classical_cond(&k,&v,depth+1)?);}
+        Some(match kind {"AND"=>Cond::And(conditions),"OR"=>Cond::Or(conditions),_ if conditions.len()==1=>Cond::Not(Box::new(conditions.pop()?)),_=>return None})
+    } else {simple_cond(kind,payload)?}
 }
 
 pub struct Rule {
@@ -248,7 +276,7 @@ impl Rule {
 fn ports(s: &str) -> Option<Vec<(u16, u16)>> {
     s.split(['/', ','])
         .map(|p| match p.split_once('-') {
-            Some((a, b)) => Some((a.trim().parse().ok()?, b.trim().parse().ok()?)),
+            Some((a, b)) => {let(a,b)=(a.trim().parse::<u16>().ok()?,b.trim().parse::<u16>().ok()?);(a<=b).then_some((a,b))},
             None => {
                 let v = p.trim().parse().ok()?;
                 Some((v, v))
@@ -263,6 +291,7 @@ fn parse_net(s: &str) -> Option<IpNet> {
 
 pub struct Router {
     pub rules: Vec<Rule>,
+    needs_apps: bool,
 }
 
 /// (kind, payload) of a rule and, for logical rules, of every sub-rule.
@@ -367,8 +396,10 @@ impl Router {
                 Err(Skip::Warn(why)) => warnings.push(format!("rule {}: {why}, skipped", r.to_line())),
             }
         }
-        (Router { rules }, warnings)
+        let needs_apps=rules.iter().any(|r|r.cond.needs_apps());
+        (Router { rules,needs_apps }, warnings)
     }
+    pub fn needs_apps(&self)->bool {self.needs_apps}
 
     /// Returns the first matching rule (None = no rule matched; caller falls
     /// back to DIRECT like mihomo). May resolve the destination domain.

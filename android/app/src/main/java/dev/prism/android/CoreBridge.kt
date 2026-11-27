@@ -4,6 +4,9 @@ object CoreBridge {
     init { System.loadLibrary("prism_android") }
     @JvmStatic external fun importProfile(raw: String): String
     @JvmStatic external fun previewDocument(raw: String): String
+    @JvmStatic external fun documentControl(raw: String): String
+    @JvmStatic external fun runtimeControl(raw: String): String
+    @JvmStatic external fun testGroup(raw: String): String
     @JvmStatic external fun validateSession(session: String): String
     @JvmStatic external fun routing(request: String): String
     @JvmStatic external fun geodata(request: String): String

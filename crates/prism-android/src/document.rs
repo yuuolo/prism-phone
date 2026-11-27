@@ -57,7 +57,7 @@ impl Document {
     }
 }
 
-fn shape(root: &Value) -> Result<()> {
+pub(crate) fn shape(root: &Value) -> Result<()> {
     ensure!(root.is_object(), "覆写结果须为配置对象");
     ensure!(
         root.get("outbounds").is_none() && root.get("inbounds").is_none(),
@@ -110,7 +110,7 @@ fn shape(root: &Value) -> Result<()> {
     Ok(())
 }
 
-fn references(p: &Profile) -> Result<()> {
+pub(crate) fn references(p: &Profile) -> Result<()> {
     let mut names: HashSet<&str> = config::BUILTIN.iter().copied().collect();
     for name in p
         .proxies
@@ -134,6 +134,7 @@ fn references(p: &Profile) -> Result<()> {
             g.proxies.iter().all(|n| names.contains(n.as_str())),
             "代理组引用不存在的节点或组"
         );
+        ensure!(!g.proxies.iter().any(|n|n=="GLOBAL"),"代理组不能引用 GLOBAL 形成隐式循环");
         ensure!(
             g.use_providers
                 .iter()
@@ -174,9 +175,12 @@ fn references(p: &Profile) -> Result<()> {
         .filter_map(|(i, &n)| (n == 0).then_some(i))
         .collect();
     let mut visited = 0;
+    let mut depth=vec![0usize;p.groups.len()];
     while let Some(i) = ready.pop() {
         visited += 1;
         for &j in &edges[i] {
+            depth[j]=depth[j].max(depth[i]+1);
+            ensure!(depth[j]<15,"代理组嵌套超过内核可解析深度");
             degree[j] -= 1;
             if degree[j] == 0 {
                 ready.push(j);

@@ -7,6 +7,7 @@
 //! understood by [`config::parse_any`]).
 
 pub mod api;
+pub mod app_owner;
 pub mod common;
 pub mod config;
 pub mod delay;
@@ -88,6 +89,7 @@ fn regex_opt(pattern: &Option<String>, what: &str, warnings: &mut Vec<String>) -
 pub async fn build(mut profile: Profile, home: &Path, env: &BuildEnv) -> Result<Core> {
     let mut warnings = std::mem::take(&mut profile.warnings);
     let shutdown = CancellationToken::new();
+    let pending_shutdown = shutdown.clone().drop_guard();
 
     // ---- proxy-providers
     let mut provider_nodes: HashMap<String, Vec<String>> = HashMap::new();
@@ -316,6 +318,7 @@ pub async fn build(mut profile: Profile, home: &Path, env: &BuildEnv) -> Result<
         block_ipv6: profile.general.block_ipv6,
         tailscale_bypass: profile.general.tailscale_bypass,
     });
+    pending_shutdown.disarm();
     Ok(Core {
         general: profile.general,
         home: home.to_path_buf(),

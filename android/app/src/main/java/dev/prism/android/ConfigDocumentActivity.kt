@@ -1,6 +1,9 @@
 package dev.prism.android
 
 import android.app.Activity
+import android.content.Intent
+import android.app.AlertDialog
+import android.util.Base64
 import android.os.*
 import android.text.InputFilter
 import android.text.InputType
@@ -9,12 +12,14 @@ import android.widget.*
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
-/** Draft-only editor; activation is deliberately unavailable until runtime validation lands. */
+/** Draft editing is separate from validated, atomically installed running snapshots. */
 class ConfigDocumentActivity : Activity() {
     private val main=Handler(Looper.getMainLooper())
     private val io=Executors.newSingleThreadExecutor()
     private var busy=false
-    private var expected="{}"
+    private var expected="initial"
+    private var importKey:String?=null
+    private val actions=mutableListOf<Button>()
     private lateinit var name: EditText
     private lateinit var source: EditText
     private lateinit var script: EditText
@@ -24,10 +29,11 @@ class ConfigDocumentActivity : Activity() {
     private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
     override fun onCreate(saved:Bundle?) {
         super.onCreate(saved)
+        importKey=saved?.getString("providerImportKey")
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         val root=LinearLayout(this).apply {
-            orientation=LinearLayout.VERTICAL; setPadding(dp(18),dp(16),dp(18),dp(16))
+            orientation=LinearLayout.VERTICAL; isFocusableInTouchMode=true; setPadding(dp(18),dp(16),dp(18),dp(16))
             setBackgroundColor(PrismStyle.background)
             setOnApplyWindowInsetsListener {v,insets ->
                 if(Build.VERSION.SDK_INT>=30) {
@@ -38,7 +44,7 @@ class ConfigDocumentActivity : Activity() {
             }
         }
         fun label(value:String)=TextView(this).apply {text=value;setTextColor(PrismStyle.ink);textSize=15f;setPadding(0,dp(10),0,dp(8));root.addView(this)}
-        fun button(value:String,action:()->Unit)=Button(this).apply {text=value;isAllCaps=false;setOnClickListener{action()};root.addView(this)}
+        fun button(value:String,action:()->Unit)=Button(this).apply {text=value;isAllCaps=false;setOnClickListener{action()};root.addView(this);actions.add(this)}
         fun editor(lines:Int,limit:Int)=EditText(this).apply {
             minLines=lines;maxLines=12;gravity=Gravity.TOP;isSaveEnabled=false
             inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -48,45 +54,98 @@ class ConfigDocumentActivity : Activity() {
         }
         button("返回设置"){finish()}
         label("完整配置与 JavaScript 覆写")
-        label("当前支持 Clash YAML/JSON 草稿编辑和校验。保存采用现有加密存储，不会应用到 VPN。providers、完整规则运行校验和热重载接入后才能启用。")
+        label("编辑源配置和 JavaScript，校验后可作为连接配置；已连接时原子应用，新连接按新规则运行，旧连接保留原路径。provider 更新失败保留旧配置。")
         label("配置名称"); name=editor(1,256)
         label("原始 Clash 配置");source=editor(8,4*1024*1024)
         label("JavaScript · main(config, profileName) 返回配置对象");script=editor(6,128*1024)
         preview=button("执行脚本并校验"){run(false)}
         save=button("校验并保存加密草稿"){run(true)}
-        result=label("尚未校验；草稿不会改变当前连接")
+        button("从已有节点生成完整配置"){generate()}
+        button("更新 providers、校验并应用"){applyFull(false)}
+        button("使用缓存/导入文件、校验并应用"){applyFull(true)}
+        button("导入 provider 文件"){chooseProvider()}
+        button("查看代理组与检测结果"){startActivity(Intent(this,GroupsActivity::class.java))}
+        button("切回节点模式（须先断开）"){work {FullConfigStore(this).disable();"已切回节点模式，原节点与设置保留"}}
+        label("DNS 在 dns 中设置 nameserver、nameserver-policy、fallback、fake-ip-filter 和 ipv6；hosts 位于根对象。默认代理加密 DNS。明文上游须设置 prism-allow-plain-dns: true。TUN 地址、端口和控制监听由 Android 管理。")
+        result=label("尚未校验；保存草稿不会改变当前连接")
         setContentView(ScrollView(this).apply {addView(root)})
         try {
-            val doc=ProfileStore(this).load().optJSONObject("fullDocument")
-            expected=doc?.toString() ?: "{}"
+            val store=FullConfigStore(this);val state=store.load();val doc=store.document(state)
+            expected=state.optString("revision","initial")
             name.setText(doc?.optString("name") ?: "我的配置")
             source.setText(doc?.optString("source") ?: "proxy-groups:\n  - {name: 选择, type: select, proxies: [DIRECT, REJECT]}\nrules: ['MATCH,选择']\n")
             script.setText(doc?.optString("script") ?: "function main(config, profileName) {\n  return config;\n}\n")
         } catch(_:Exception) {result.text="无法读取加密配置，请返回后重试";preview.isEnabled=false;save.isEnabled=false}
     }
-    private fun run(persist:Boolean) {
+    private fun document()=JSONObject().put("version",1).put("name",name.text.toString()).put("source",source.text.toString()).put("script",script.text.toString())
+    private fun work(action:()->String) {
         if(busy)return
-        val document=JSONObject().put("version",1).put("name",name.text.toString())
-            .put("source",source.text.toString()).put("script",script.text.toString())
-        busy=true;preview.isEnabled=false;save.isEnabled=false
-        name.isEnabled=false;source.isEnabled=false;script.isEnabled=false
-        result.text="正在执行与校验…"
+        busy=true;actions.forEach{it.isEnabled=false};name.isEnabled=false;source.isEnabled=false;script.isEnabled=false
+        result.text="正在处理…"
         io.execute {
-            val message=try {
-                val response=JSONObject(CoreBridge.previewDocument(document.toString()))
-                require(!response.has("error")){response.optString("error")}
-                if(persist)ProfileStore(this).saveDocument(expected,document)
-                val prefix=if(persist) "已保存加密草稿" else "预览校验通过"
-                "$prefix：${response.getInt("nodes")} 个节点、${response.getInt("groups")} 个组、${response.getInt("rules")} 条规则。\n尚未应用到 VPN。"
-            } catch(e:Exception) {e.message ?: "执行失败，原配置保留"}
-            main.post {
-                if(!isDestroyed && !isFinishing) {
-                    if(persist && message.startsWith("已保存"))expected=document.toString()
-                    result.text=message;busy=false;preview.isEnabled=true;save.isEnabled=true
-                    name.isEnabled=true;source.isEnabled=true;script.isEnabled=true
-                }
-            }
+            val message=try{action()}catch(e:Exception){e.message ?: "处理失败，原配置保留"}
+            main.post {if(!isDestroyed&&!isFinishing){result.text=message;busy=false;actions.forEach{it.isEnabled=true};name.isEnabled=true;source.isEnabled=true;script.isEnabled=true}}
         }
+    }
+    private fun run(persist:Boolean) {
+        val doc=document()
+        work {
+            val response=JSONObject(CoreBridge.previewDocument(doc.toString()));require(!response.has("error")){response.optString("error")}
+            if(persist){FullConfigStore(this).saveDraft(expected,doc);expected=FullConfigStore(this).load().getString("revision")}
+            val prefix=if(persist) "已保存加密草稿" else "预览校验通过"
+            "$prefix：${response.getInt("nodes")} 个静态节点、${response.getInt("groups")} 个组、${response.getInt("rules")} 条规则。尚未应用到 VPN。"
+        }
+    }
+    private fun applyFull(cache:Boolean) {
+        val doc=document()
+        work {
+            val store=FullConfigStore(this);val prepared=store.prepare(doc,cache);store.activate(expected,prepared)
+            expected=store.load().getString("revision")
+            if(PrismVpnService.stage=="已连接") "完整配置已热重载；VPN 与既有连接保持，新连接使用新规则" else "已启用完整配置；返回主页连接即可使用"
+        }
+    }
+    private fun generate() {
+        work {
+            val state=ProfileStore(this).load()
+            val r=JSONObject(CoreBridge.documentControl(JSONObject().put("action","fromNodes").put("nodes",state.getJSONArray("nodes")).toString()))
+            require(!r.has("error")){r.optString("error")}
+            main.post{if(!isDestroyed&&!isFinishing)source.setText(r.getString("source"))}
+            "已从现有节点生成配置；原节点保留，校验并应用后才切换"
+        }
+    }
+    private fun chooseProvider() {
+        val doc=document()
+        work {
+            val p=JSONObject(CoreBridge.documentControl(JSONObject().put("action","plan").put("document",doc).toString()))
+            require(!p.has("error")){p.optString("error")};val requests=p.getJSONArray("requests")
+            require(requests.length()>0){"此配置没有外部 provider"}
+            // Persist edits through the encrypted store before leaving for the system picker.
+            val store=FullConfigStore(this)
+            store.saveDraft(expected,doc)
+            expected=store.load().getString("revision")
+            main.post{if(!isDestroyed&&!isFinishing)AlertDialog.Builder(this).setTitle("选择要导入的 provider")
+                .setItems(Array(requests.length()){requests.getJSONObject(it).getString("name")}){_,index->
+                    importKey=requests.getJSONObject(index).getString("key")
+                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),301)
+                }.show()}
+            "选择文件后将加密保存；应用前仍会完整校验"
+        }
+    }
+    @Deprecated("Android activity result compatibility")
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
+        super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode!=301||resultCode!=RESULT_OK)return
+        val key=importKey ?: return;val uri=data?.data ?: return
+        work {
+            val out=java.io.ByteArrayOutputStream()
+            contentResolver.openInputStream(uri).use{input->require(input!=null){"无法读取文件"};val b=ByteArray(16384);while(true){val n=input.read(b);if(n<0)break;require(out.size()+n<=4*1024*1024){"provider 文件超过 4 MiB"};out.write(b,0,n)}}
+            FullConfigStore(this).importProvider(expected,key,Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP))
+            expected=FullConfigStore(this).load().getString("revision");"provider 文件已导入，尚未应用；可使用缓存/导入文件校验并应用"
+        }
+    }
+    override fun onSaveInstanceState(outState:Bundle) {
+        importKey?.let{outState.putString("providerImportKey",it)}
+        super.onSaveInstanceState(outState)
     }
     override fun onDestroy() {main.removeCallbacksAndMessages(null);io.shutdown();super.onDestroy()}
 }

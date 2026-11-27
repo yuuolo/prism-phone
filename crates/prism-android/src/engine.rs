@@ -23,6 +23,11 @@ use tokio::{runtime::Handle, sync::mpsc as channel};
 use tokio_util::sync::CancellationToken;
 
 struct Running {
+    full_mode: bool,
+    live: Arc<tokio::sync::Mutex<LiveConfiguration>>,
+    revision: Arc<AtomicU64>,
+    base_home: PathBuf,
+    geo_snapshot: Option<crate::geodata::Snapshot>,
     cancel: CancellationToken,
     join: std::thread::JoinHandle<()>,
     hub: Arc<Hub>,
@@ -46,6 +51,213 @@ struct Running {
     can_lan: Arc<dyn Fn() -> bool + Send + Sync>,
     proxy_notify: Arc<dyn Fn(bool, bool, u16) + Send + Sync>,
     loopback_node_ports: Vec<u16>,
+}
+struct LiveConfiguration {
+    raw: String,
+    full: bool,
+    geo_used: bool,
+}
+#[no_mangle]
+pub extern "system" fn Java_dev_prism_android_CoreBridge_testGroup(
+    mut env: JNIEnv,
+    _: JClass,
+    raw: JString,
+) -> jstring {
+    ffi(&mut env, |env| {
+        let result = (|| -> anyhow::Result<Value> {
+            let raw = input(env, &raw).map_err(|_| anyhow::anyhow!("检测请求无效"))?;
+            anyhow::ensure!(raw.len() <= 4096, "检测请求过大");
+            let request: Value =
+                serde_json::from_str(&raw).map_err(|_| anyhow::anyhow!("检测请求无效"))?;
+            let (hub, handle, cancel, session, revision) = {
+                let slot = ENGINE.lock().unwrap_or_else(|p| p.into_inner());
+                let r = slot
+                    .as_ref()
+                    .filter(|r| r.alive.load(Ordering::Acquire))
+                    .ok_or_else(|| anyhow::anyhow!("请先连接"))?;
+                anyhow::ensure!(
+                    request["sessionId"].as_str() == Some(r.session_id.to_string().as_str())
+                        && request["revision"].as_str()
+                            == Some(r.revision.load(Ordering::Acquire).to_string().as_str()),
+                    "运行配置已变化，请刷新"
+                );
+                (
+                    r.hub.clone(),
+                    r.handle.clone(),
+                    r.cancel.clone(),
+                    r.session_id,
+                    r.revision.load(Ordering::Acquire),
+                )
+            };
+            let core = hub.core();
+            let out = core
+                .tunnel
+                .reg
+                .get(request["group"].as_str().unwrap_or(""))
+                .ok_or_else(|| anyhow::anyhow!("代理组不存在"))?;
+            let group = out
+                .as_group()
+                .ok_or_else(|| anyhow::anyhow!("目标不是代理组"))?;
+            let complete=handle.block_on(async {tokio::select!{_ = cancel.cancelled()=>false,r=tokio::time::timeout(Duration::from_secs(20),group.health_check())=>r.is_ok()}});
+            let slot = ENGINE.lock().unwrap_or_else(|p| p.into_inner());
+            anyhow::ensure!(
+                slot.as_ref().is_some_and(|r| r.session_id == session
+                    && r.alive.load(Ordering::Acquire)
+                    && r.revision.load(Ordering::Acquire) == revision),
+                "会话或配置已变化，请重新读取检测结果"
+            );
+            Ok(json!({"ok":true,"complete":complete}))
+        })();
+        result.unwrap_or_else(|e| json!({"error":e.to_string()}))
+    })
+}
+#[no_mangle]
+pub extern "system" fn Java_dev_prism_android_CoreBridge_runtimeControl(
+    mut env: JNIEnv,
+    _: JClass,
+    raw: JString,
+) -> jstring {
+    ffi(&mut env, |env| {
+        let result = (|| -> anyhow::Result<Value> {
+            let raw = input(env, &raw).map_err(|_| anyhow::anyhow!("无法读取运行配置请求"))?;
+            anyhow::ensure!(raw.len() <= 24 * 1024 * 1024, "运行配置请求过大");
+            let request: Value =
+                serde_json::from_str(&raw).map_err(|_| anyhow::anyhow!("运行配置请求无效"))?;
+            let mut slot = ENGINE.lock().unwrap_or_else(|p| p.into_inner());
+            let r = slot
+                .as_mut()
+                .filter(|r| r.alive.load(Ordering::Acquire))
+                .ok_or_else(|| anyhow::anyhow!("内核未运行"))?;
+            if let Some(session) = request["sessionId"].as_str() {
+                anyhow::ensure!(
+                    session == r.session_id.to_string(),
+                    "VPN 会话已变化，请刷新"
+                );
+            }
+            let action = request["action"].as_str().unwrap_or("");
+            let handle = r.handle.clone();
+            let live = r.live.clone();
+            let mut current = handle.block_on(live.lock());
+            if action != "groups" {
+                anyhow::ensure!(
+                    request["sessionId"].as_str() == Some(r.session_id.to_string().as_str()),
+                    "缺少当前会话标识"
+                );
+                anyhow::ensure!(
+                    request["revision"].as_str()
+                        == Some(r.revision.load(Ordering::Acquire).to_string().as_str()),
+                    "运行配置已变化，请刷新后重试"
+                );
+            }
+            match action {
+                "groups" => {
+                    let c = r.hub.core();
+                    let groups:Vec<_>=c.tunnel.reg.order.iter().filter_map(|name|{
+                        let o=c.tunnel.reg.get(name)?;let g=o.as_group()?;
+                        let quality:serde_json::Map<String,Value>=g.members().iter().map(|n|(n.clone(),json!({"history":c.tunnel.reg.delays.history(n),"knownAlive":c.tunnel.reg.delays.known_alive(n)}))).collect();
+                    Some(json!({"name":name,"type":g.cfg.kind.clash_type(),"selected":g.now(),"members":g.members(),"url":g.cfg.url,"interval":g.cfg.interval,"tolerance":g.cfg.tolerance,"quality":quality}))
+                    }).collect();
+                    Ok(
+                        json!({"sessionId":r.session_id.to_string(),"revision":r.revision.load(Ordering::Acquire).to_string(),"mode":c.tunnel.mode().as_str(),"groups":groups}),
+                    )
+                }
+                "mode" => {
+                    let mode =
+                        prism_core::config::Mode::parse(request["mode"].as_str().unwrap_or(""))
+                            .ok_or_else(|| anyhow::anyhow!("路由模式无效"))?;
+                    let mut doc: serde_yaml::Value = serde_yaml::from_str(&current.raw)?;
+                    doc["mode"] = mode.as_str().into();
+                    let raw = if current.full {
+                        serde_json::to_string(&doc)?
+                    } else {
+                        serde_yaml::to_string(&doc)?
+                    };
+                    *r.hub.core().tunnel.mode.write().unwrap() = mode;
+                    current.raw = raw;
+                    let revision = r.revision.fetch_add(1, Ordering::AcqRel) + 1;
+                    Ok(json!({"ok":true,"revision":revision.to_string()}))
+                }
+                "select" => {
+                    let c = r.hub.core();
+                    let name = request["group"].as_str().unwrap_or("");
+                    let member = request["member"].as_str().unwrap_or("");
+                    let out = c
+                        .tunnel
+                        .reg
+                        .get(name)
+                        .ok_or_else(|| anyhow::anyhow!("代理组不存在"))?;
+                    let group = out
+                        .as_group()
+                        .ok_or_else(|| anyhow::anyhow!("目标不是代理组"))?;
+                    group
+                        .select(member)
+                        .map_err(|_| anyhow::anyhow!("该组不支持选择或成员已移除"))?;
+                    let revision = r.revision.fetch_add(1, Ordering::AcqRel) + 1;
+                    Ok(json!({"ok":true,"revision":revision.to_string()}))
+                }
+                "applyFull" => {
+                    let session = &request["session"];
+                    let geo = serde_json::to_value(&r.geo_snapshot)?;
+                    anyhow::ensure!(session["geodata"] == geo, "地区数据快照已变化，请先重连");
+                    let ads: Option<crate::adblock::Config> =
+                        serde_json::from_value(session["adblock"].clone())
+                            .map_err(|_| anyhow::anyhow!("广告配置无效"))?;
+                    let (p, raw, home, used) = crate::full::compile(
+                        session["fullConfig"].clone(),
+                        &r.base_home,
+                        r.geo_snapshot.as_ref(),
+                        ads.as_ref(),
+                    )?;
+                    anyhow::ensure!(&home == r.hub.home(), "地区数据目录变化，请先重连");
+                    let ports = crate::full::loopback_ports(&p);
+                    if let Some(proxy) = handle.block_on(r.local_proxy.lock()).as_ref() {
+                        anyhow::ensure!(
+                            !proxy.status()["port"]
+                                .as_u64()
+                                .is_some_and(|port| ports.contains(&(port as u16))),
+                            "请先停止与新节点端口冲突的本机代理"
+                        );
+                    }
+                    let count = p.rules.len().saturating_sub(1);
+                    let direct = p
+                        .rules
+                        .iter()
+                        .filter(|v| v.kind != "MATCH" && v.target == "DIRECT")
+                        .count();
+                    let last = p.rules.last().map(|v| v.target.clone()).unwrap_or_default();
+                    handle.block_on(async {
+                        tokio::select! {biased;
+                            _=r.cancel.cancelled()=>anyhow::bail!("VPN 已断开"),
+                            result=tokio::time::timeout(Duration::from_secs(8),r.hub.reload_checked(p,false))=>result.map_err(|_|anyhow::anyhow!("配置重载超时，原配置保留"))?.map_err(|_|anyhow::anyhow!("配置未能完整构建，原配置保留")),
+                        }
+                    })?;
+                    current.raw = raw;
+                    current.full = true;
+                    current.geo_used = used;
+                    r.full_mode = true;
+                    r.automatic = None;
+                    r.chain = None;
+                    r.node_id = "full-config".into();
+                    r.node_name = session["fullName"]
+                        .as_str()
+                        .unwrap_or("完整配置")
+                        .chars()
+                        .take(128)
+                        .collect();
+                    r.active_rules = count;
+                    r.direct_rules = direct;
+                    r.default_target = last;
+                    r.loopback_node_ports = ports;
+                    r.ads_enabled = ads.as_ref().is_some_and(|a| a.enabled);
+                    r.geo_valid.store(true, Ordering::Release);
+                    let revision = r.revision.fetch_add(1, Ordering::AcqRel) + 1;
+                    Ok(json!({"ok":true,"revision":revision.to_string()}))
+                }
+                _ => anyhow::bail!("运行操作不受支持"),
+            }
+        })();
+        result.unwrap_or_else(|e| json!({"error":e.to_string()}))
+    })
 }
 static ENGINE: Mutex<Option<Running>> = Mutex::new(None);
 fn current_node_name(r: &Running) -> String {
@@ -104,6 +316,101 @@ fn node_labels(r: &Running) -> std::collections::HashMap<String, String> {
     labels
 }
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+#[no_mangle]
+pub extern "system" fn Java_dev_prism_android_CoreBridge_documentControl(
+    mut env: JNIEnv,
+    _: JClass,
+    raw: JString,
+) -> jstring {
+    ffi(&mut env, |env| {
+        let result = (|| -> anyhow::Result<Value> {
+            let raw = input(env, &raw).map_err(|_| anyhow::anyhow!("无法读取配置请求"))?;
+            anyhow::ensure!(raw.len() <= 32 * 1024 * 1024, "配置请求过大");
+            let v: Value =
+                serde_json::from_str(&raw).map_err(|_| anyhow::anyhow!("配置请求无效"))?;
+            match v["action"].as_str() {
+                Some("fromNodes") => {
+                    let mut nodes: Vec<prism_core::config::ProxyConfig> =
+                        serde_json::from_value(v["nodes"].clone())
+                            .map_err(|_| anyhow::anyhow!("节点格式无效"))?;
+                    anyhow::ensure!(
+                        !nodes.is_empty()
+                            && nodes.len() <= 4096
+                            && nodes.iter().all(crate::profile::supported),
+                        "请先导入已支持的节点"
+                    );
+                    let mut names: std::collections::HashSet<String> =
+                        ["DIRECT", "REJECT", "GLOBAL", "选择", "自动优选"]
+                            .into_iter()
+                            .map(str::to_owned)
+                            .collect();
+                    for (i, node) in nodes.iter_mut().enumerate() {
+                        let base = if node.name.is_empty() {
+                            format!("节点 {}", i + 1)
+                        } else {
+                            node.name.clone()
+                        };
+                        node.name = base.clone();
+                        let mut suffix = 1;
+                        while !names.insert(node.name.clone()) {
+                            node.name = format!("{base} · {}.{suffix}", i + 1);
+                            suffix += 1;
+                        }
+                    }
+                    let members: Vec<_> = nodes.iter().map(|n| n.name.clone()).collect();
+                    let proxies: Vec<_> = nodes
+                        .iter()
+                        .map(|node| {
+                            let mut value = prism_core::config::clash::emit_proxy(node);
+                            // Legacy nodes did not interpret an absent UDP switch as a ban.
+                            if !node.block_udp { value.as_mapping_mut().unwrap().remove(serde_yaml::Value::String("udp".into())); }
+                            value
+                        })
+                        .collect();
+                    let mut select = vec!["自动优选".to_owned()];
+                    select.extend(members.clone());
+                    select.push("DIRECT".into());
+                    Ok(
+                        json!({"source":serde_yaml::to_string(&json!({"proxies":proxies,"proxy-groups":[{"name":"自动优选","type":"url-test","proxies":members,"url":prism_core::config::DEFAULT_TEST_URL,"interval":300,"tolerance":50},{"name":"选择","type":"select","proxies":select}],"rules":["MATCH,选择"]}))?}),
+                    )
+                }
+                Some("plan") => {
+                    let d: crate::document::Document =
+                        serde_json::from_value(v["document"].clone())
+                            .map_err(|_| anyhow::anyhow!("配置文档无效"))?;
+                    Ok(serde_json::to_value(crate::full::plan(&d)?)?)
+                }
+                Some("prepare") => {
+                    let contents: std::collections::BTreeMap<String, String> =
+                        serde_json::from_value(v["contents"].clone())
+                            .map_err(|_| anyhow::anyhow!("provider 快照无效"))?;
+                    let root = crate::full::resolve(v["document"].clone(), &contents)?;
+                    let geo: Option<crate::geodata::Snapshot> =
+                        serde_json::from_value(v["geodata"].clone())
+                            .map_err(|_| anyhow::anyhow!("地区数据配置无效"))?;
+                    let ads: Option<crate::adblock::Config> =
+                        serde_json::from_value(v["adblock"].clone())
+                            .map_err(|_| anyhow::anyhow!("广告配置无效"))?;
+                    let (p, _, _, _) = crate::full::compile(
+                        root.clone(),
+                        std::path::Path::new(
+                            v["home"]
+                                .as_str()
+                                .ok_or_else(|| anyhow::anyhow!("缺少应用目录"))?,
+                        ),
+                        geo.as_ref(),
+                        ads.as_ref(),
+                    )?;
+                    Ok(
+                        json!({"snapshot":root,"digest":crate::full::digest(&root),"nodes":crate::full::nodes(&p).count(),"groups":p.groups.len(),"rules":p.rules.len(),"packages":crate::full::packages(&p),"needsApps":!crate::full::app_rules(&p).is_empty()}),
+                    )
+                }
+                _ => anyhow::bail!("配置操作无效"),
+            }
+        })();
+        result.unwrap_or_else(|e| json!({"error":e.to_string()}))
+    })
+}
 #[no_mangle]
 pub extern "system" fn Java_dev_prism_android_CoreBridge_validateDns(
     mut env: JNIEnv,
@@ -592,9 +899,11 @@ pub extern "system" fn Java_dev_prism_android_CoreBridge_start(
         let Ok(session) = serde_json::from_str::<Session>(&raw) else {
             return json!({"error":"节点配置无效"});
         };
-        let node_name = session.node.name.clone();
-        let automatic = session.automatic.clone();
-        let chain = session.chain.clone();
+        let request: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+        let is_full = request.get("fullConfig").is_some();
+        let mut node_name = session.node.name.clone();
+        let mut automatic = session.automatic.clone();
+        let mut chain = session.chain.clone();
         let upstreams: Vec<_> = chain
             .as_ref()
             .map(|p| p.hops.iter().map(|h| &h.node).collect())
@@ -604,7 +913,7 @@ pub extern "system" fn Java_dev_prism_android_CoreBridge_start(
                     .map(|p| p.candidates.iter().map(|c| &c.node).collect())
             })
             .unwrap_or_else(|| vec![&session.node]);
-        let loopback_node_ports = upstreams
+        let mut loopback_node_ports = upstreams
             .into_iter()
             .filter_map(|n| {
                 if n.server
@@ -628,13 +937,18 @@ pub extern "system" fn Java_dev_prism_android_CoreBridge_start(
             .ok()
             .and_then(|v| v["node"]["_id"].as_str().map(str::to_owned))
             .unwrap_or_else(|| "legacy".into());
-        let active_rules = session
+        let node_id = if is_full {
+            "full-config".into()
+        } else {
+            node_id
+        };
+        let mut active_rules = session
             .routing
             .as_ref()
             .and_then(|r| r.compile().ok())
             .map(|r| r.len() - 1)
             .unwrap_or(session.direct.len());
-        let direct_rules = session
+        let mut direct_rules = session
             .routing
             .as_ref()
             .map(|r| {
@@ -646,7 +960,7 @@ pub extern "system" fn Java_dev_prism_android_CoreBridge_start(
                     .count()
             })
             .unwrap_or(session.direct.len());
-        let default_target = session
+        let mut default_target = session
             .routing
             .as_ref()
             .map(|r| r.default_target.clone())
@@ -655,24 +969,65 @@ pub extern "system" fn Java_dev_prism_android_CoreBridge_start(
         let geo_routing = session.routing.clone();
         let ads = session.adblock.clone();
         let ads_enabled = ads.as_ref().is_some_and(|a| a.enabled);
-        let Ok((profile, reload)) = profile::build(session) else {
-            return json!({"error":"节点或路由规则不受支持"});
+        let full_result = if is_full {
+            match crate::full::compile(
+                request["fullConfig"].clone(),
+                std::path::Path::new(&home),
+                geo_snapshot.as_ref(),
+                ads.as_ref(),
+            ) {
+                Ok(v) => Some(v),
+                Err(e) => return json!({"error":e.to_string()}),
+            }
+        } else {
+            None
+        };
+        let full_home = full_result.as_ref().map(|v| v.2.clone());
+        let full_geo = full_result.as_ref().is_some_and(|v| v.3);
+        let (profile, reload) = if let Some((p, raw, _, _)) = full_result {
+            node_name = request["fullName"]
+                .as_str()
+                .unwrap_or("完整配置")
+                .chars()
+                .take(128)
+                .collect();
+            automatic = None;
+            chain = None;
+            loopback_node_ports = crate::full::loopback_ports(&p);
+            active_rules = p.rules.len().saturating_sub(1);
+            direct_rules = p
+                .rules
+                .iter()
+                .filter(|r| r.kind != "MATCH" && r.target == "DIRECT")
+                .count();
+            default_target = p.rules.last().map(|r| r.target.clone()).unwrap_or_default();
+            (p, raw)
+        } else {
+            match profile::build(session) {
+                Ok(v) => v,
+                Err(_) => return json!({"error":"节点或路由规则不受支持"}),
+            }
         };
         let geo_base = PathBuf::from(&home);
-        let geo_used = ads_enabled
+        let geo_used = full_geo
+            || ads_enabled
             || geo_routing.as_ref().is_some_and(|r| {
                 let (a, b) = r.geo_codes();
                 !a.is_empty() || !b.is_empty()
             });
-        let home = match crate::geodata::validate_policy(
-            &geo_base,
-            geo_snapshot.as_ref(),
-            geo_routing.as_ref(),
-            ads.as_ref(),
-        ) {
-            Ok(path) => path.to_string_lossy().into_owned(),
-            Err(_) => {
-                return json!({"error":"地区数据缺失、损坏或分类不可用，请检查地区数据与规则"})
+        let home = if let Some(dir) = full_home {
+            dir.to_string_lossy().into_owned()
+        } else {
+            match crate::geodata::validate_policy(
+                &geo_base,
+                geo_snapshot.as_ref(),
+                geo_routing.as_ref(),
+                ads.as_ref(),
+            ) {
+                Ok(path) => path.to_string_lossy().into_owned(),
+                Err(_) => {
+                    return json!({"error":"地区数据缺失、损坏或分类不可用，请检查地区数据与规则"})
+                }
             }
         };
         let reload = if automatic.is_some() {
@@ -737,6 +1092,43 @@ pub extern "system" fn Java_dev_prism_android_CoreBridge_start(
             return json!({"error":"无效的 VPN 句柄"});
         }
         let descriptor = unsafe { std::os::fd::OwnedFd::from_raw_fd(dup) };
+        let owner_vm = vm.clone();
+        let owner_service = service.clone();
+        prism_core::app_owner::install(Some(Arc::new(move |network, local, remote| {
+            let mut env = owner_vm.attach_current_thread().ok()?;
+            let value = (|| -> Option<prism_core::app_owner::AppOwner> {
+                let l = JObject::from(env.new_string(local.ip().to_string()).ok()?);
+                let d = JObject::from(env.new_string(remote.ip().to_string()).ok()?);
+                let result = env
+                    .call_method(
+                        owner_service.as_obj(),
+                        "lookupAppOwner",
+                        "(ILjava/lang/String;ILjava/lang/String;I)Ljava/lang/String;",
+                        &[
+                            JValue::Int(if network == prism_core::tunnel::Network::Tcp {
+                                6
+                            } else {
+                                17
+                            }),
+                            JValue::Object(&l),
+                            JValue::Int(local.port() as i32),
+                            JValue::Object(&d),
+                            JValue::Int(remote.port() as i32),
+                        ],
+                    )
+                    .ok()?
+                    .l()
+                    .ok()?;
+                let result = JString::from(result);
+                let text: String = env.get_string(&result).ok()?.into();
+                if text.len() > 32768 {
+                    return None;
+                }
+                serde_json::from_str(&text).ok()
+            })();
+            let _ = env.exception_clear();
+            value
+        })));
         net::set_android_protector(Some(Arc::new(move |socket| {
             let mut env = vm_protect
                 .attach_current_thread()
@@ -772,6 +1164,16 @@ pub extern "system" fn Java_dev_prism_android_CoreBridge_start(
         let rebuild_count = network_rebuilds.clone();
         let recovery = Arc::new(Mutex::new(crate::recovery::Report::new()));
         let recovery_worker = recovery.clone();
+        let live = Arc::new(tokio::sync::Mutex::new(LiveConfiguration {
+            raw: reload,
+            full: is_full,
+            geo_used,
+        }));
+        let live_worker = live.clone();
+        let revision = Arc::new(AtomicU64::new(1));
+        let snapshot_for_running = geo_snapshot.clone();
+        let base_for_running = geo_base.clone();
+        let selections = request["selections"].clone();
         let join = std::thread::spawn(move || {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
                 || -> anyhow::Result<()> {
@@ -781,7 +1183,10 @@ pub extern "system" fn Java_dev_prism_android_CoreBridge_start(
                         .build()?;
                     let result = runtime.block_on(async {
                     let home = PathBuf::from(home); std::fs::create_dir_all(&home)?;
-                    let hub = tokio::time::timeout(Duration::from_secs(8), Hub::new(Source::default(), home, profile)).await??;
+                    let hub = tokio::time::timeout(Duration::from_secs(8), async {
+                        if is_full {Hub::new_checked(Source::default(),home,profile).await} else {Hub::new(Source::default(),home,profile).await}
+                    }).await??;
+                    if let Some(selections)=selections.as_object(){let core=hub.core();for (name,member) in selections {if let Some(o)=core.tunnel.reg.get(name){if let (Some(g),Some(m))=(o.as_group(),member.as_str()){g.restore_selection(m);}}}}
                     let tun = prism_core::tun::attach_android(descriptor, hub.clone(), stop.clone())?;
                     living.store(true, Ordering::Release);
                     let _ = ready_tx.send((hub.clone(), Handle::current(), Instant::now()));
@@ -793,7 +1198,8 @@ pub extern "system" fn Java_dev_prism_android_CoreBridge_start(
                             event = changes_rx.next() => {
                                 if event.is_none() {break}
                                 recovery_worker.lock().unwrap_or_else(|p|p.into_inner()).begin();
-                                if geo_used {
+                                let current=live_worker.lock().await;
+                                if current.geo_used {
                                     let valid=geo_snapshot.as_ref().is_some_and(|s|s.verify(&geo_base).is_ok());
                                     geo_validation.store(valid,Ordering::Release);
                                     if !valid {
@@ -804,7 +1210,12 @@ pub extern "system" fn Java_dev_prism_android_CoreBridge_start(
                                 // Rebuild sockets and DNS; preserve the VPN fd and fake-IP mappings.
                                 let rebuilt = tokio::select! {
                                     _ = stop.cancelled() => break,
-                                    r = tokio::time::timeout(Duration::from_secs(8),hub.reload(Some(reload.clone()))) => r,
+                                    r = tokio::time::timeout(Duration::from_secs(8),async {
+                                        if current.full {
+                                            let root:Value=serde_json::from_str(&current.raw)?;
+                                            hub.reload_checked(crate::full::validate_structure(&root)?,true).await
+                                        } else {hub.reload(Some(current.raw.clone())).await}
+                                    }) => r,
                                 };
                                 if matches!(rebuilt,Ok(Ok(()))) {hub.core().tunnel.stats.close_all();rebuild_count.fetch_add(1,Ordering::Relaxed);}
                                 let failure = match rebuilt {
@@ -826,6 +1237,7 @@ pub extern "system" fn Java_dev_prism_android_CoreBridge_start(
             living.store(false, Ordering::Release);
             net::set_resolver(None);
             net::set_android_protector(None);
+            prism_core::app_owner::install(None);
             if let Ok(mut env) = vm.attach_current_thread() {
                 let _ = env.call_method(service.as_obj(), "onCoreStopped", "()V", &[]);
                 let _ = env.exception_clear();
@@ -834,6 +1246,11 @@ pub extern "system" fn Java_dev_prism_android_CoreBridge_start(
         match ready_rx.recv_timeout(Duration::from_secs(10)) {
             Ok((hub, handle, started)) => {
                 *slot = Some(Running {
+                    full_mode: is_full,
+                    live,
+                    revision,
+                    base_home: base_for_running,
+                    geo_snapshot: snapshot_for_running,
                     cancel,
                     join,
                     hub,
@@ -878,6 +1295,24 @@ pub extern "system" fn Java_dev_prism_android_CoreBridge_validateSession(
         let Ok(raw) = input(env, &raw) else {
             return json!({"error":"配置无效"});
         };
+        if let Ok(request) = serde_json::from_str::<Value>(&raw) {
+            if request.get("fullConfig").is_some() {
+                let result = (|| -> anyhow::Result<()> {
+                    let session: Session = serde_json::from_str(&raw)?;
+                    crate::full::compile(
+                        request["fullConfig"].clone(),
+                        std::path::Path::new(request["home"].as_str().unwrap_or("")),
+                        session.geodata.as_ref(),
+                        session.adblock.as_ref(),
+                    )?;
+                    Ok(())
+                })();
+                return match result {
+                    Ok(()) => json!({"ok":true}),
+                    Err(_) => json!({"error":"完整配置或 DNS/规则不受支持"}),
+                };
+            }
+        }
         match serde_json::from_str::<Session>(&raw)
             .ok()
             .and_then(|s| profile::build(s).ok())
@@ -933,7 +1368,7 @@ pub extern "system" fn Java_dev_prism_android_CoreBridge_status(
                 let (received, sent) = prism_core::tun::android_packet_counts();
                 let connections = s.conns.lock().unwrap_or_else(|p| p.into_inner()).len();
                 json!({"running":r.alive.load(Ordering::Acquire),"upload":s.upload.load(Ordering::Relaxed),"download":s.download.load(Ordering::Relaxed),"tunReceived":received,"tunSent":sent,
-                    "sessionId":r.session_id.to_string(),"uptimeMs":r.started.elapsed().as_millis() as u64,
+                    "sessionId":r.session_id.to_string(),"configRevision":r.revision.load(Ordering::Acquire).to_string(),"fullConfig":r.full_mode,"mode":r.hub.core().tunnel.mode().as_str(),"uptimeMs":r.started.elapsed().as_millis() as u64,
                     "networkRecovery":*r.recovery.lock().unwrap_or_else(|p|p.into_inner()),
                     "connections":connections,"nodeName":current_node_name(r),"directRules":r.direct_rules,"activeRules":r.active_rules,"defaultTarget":r.default_target,
                     "automatic":r.automatic.as_ref().map(|p|p.snapshot(&r.hub)).unwrap_or_else(||json!({"enabled":false})),"geodataValid":r.geo_valid.load(Ordering::Acquire),

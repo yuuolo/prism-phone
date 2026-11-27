@@ -45,11 +45,20 @@ pub struct Metadata {
     /// Program that opened the connection (looked up on demand).
     pub process: Option<Arc<crate::process::ProcessInfo>>,
     pub process_checked: bool,
+    pub app: Option<Arc<crate::app_owner::AppOwner>>,
+    pub app_checked: bool,
 }
 
 impl Metadata {
     pub fn new(network: Network, inbound: &'static str, src: SocketAddr, dst: Address, dst_ip: Option<IpAddr>) -> Self {
-        Metadata { network, inbound, src, dst, dst_ip, process: None, process_checked: false }
+        Metadata { network, inbound, src, dst, dst_ip, process: None, process_checked: false,app:None,app_checked:false }
+    }
+    pub async fn lookup_app(&mut self) {
+        if self.app_checked || self.inbound!="Tun" {return}
+        self.app_checked=true;
+        let Some(ip)=self.dst.ip().or(self.dst_ip) else{return};
+        let (network,local,remote)=(self.network,self.src,std::net::SocketAddr::new(ip,self.dst.port()));
+        self.app=tokio::time::timeout(Duration::from_secs(1),tokio::task::spawn_blocking(move||crate::app_owner::find(network,local,remote))).await.ok().and_then(Result::ok).flatten();
     }
 
     /// Finds the owning process once (blocking table lookup off the runtime).
@@ -206,6 +215,7 @@ impl Tunnel {
 
     /// Picks the outbound name for a connection: (target, rule, payload).
     async fn target(&self, meta: &mut Metadata) -> (String, String, String) {
+        if self.router.needs_apps() {meta.lookup_app().await;}
         self.restore_fake_ip(meta);
         if self.tailscale_bypass && (meta.dst.ip().is_some_and(crate::net::is_tailnet_ip) || meta.dst_ip.is_some_and(crate::net::is_tailnet_ip)
             || meta.dst.domain().is_some_and(|d| d.ends_with(".ts.net"))) {

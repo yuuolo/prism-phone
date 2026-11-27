@@ -49,9 +49,19 @@ pub struct Hub {
 
 impl Hub {
     pub async fn new(source: Source, home: PathBuf, profile: Profile) -> Result<Arc<Hub>> {
+        Self::create(source, home, profile, false).await
+    }
+    pub async fn new_checked(source: Source, home: PathBuf, profile: Profile) -> Result<Arc<Hub>> {
+        Self::create(source, home, profile, true).await
+    }
+    async fn create(source: Source, home: PathBuf, profile: Profile, strict: bool) -> Result<Arc<Hub>> {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let env = BuildEnv { stats: Arc::new(Stats::default()), reload: tx, fake_pool: Default::default() };
         let core = build(source.apply(profile), &home, &env).await?;
+        if strict && !core.warnings.is_empty() {
+            core.shutdown.cancel();
+            anyhow::bail!("configuration could not be compiled without omissions");
+        }
         let hub = Arc::new(Hub { core: RwLock::new(Arc::new(core)), source, home, env, reload_lock: Default::default() });
         hub.install();
         // Providers ask for a reload when their content changes.
@@ -94,13 +104,28 @@ impl Hub {
             }
         };
         let profile = config::parse_any(&raw)?;
+        self.replace(profile, false, true).await
+    }
+
+    /// Mobile passes a fully validated immutable snapshot, without parse_any's
+    /// lossy sanitization. A failed build never replaces the current core.
+    pub async fn reload_checked(&self, profile: Profile, inherit_mode: bool) -> Result<()> {
+        let _guard = self.reload_lock.lock().await;
+        self.replace(profile, true, inherit_mode).await
+    }
+    async fn replace(&self, profile: Profile, strict: bool, inherit_mode: bool) -> Result<()> {
         let new = build(self.source.apply(profile), &self.home, &self.env).await?;
+        if strict && !new.warnings.is_empty() {
+            new.shutdown.cancel();
+            anyhow::bail!("configuration could not be compiled without omissions");
+        }
         let old = self.core();
-        *new.tunnel.mode.write().unwrap() = old.tunnel.mode();
+        if inherit_mode { *new.tunnel.mode.write().unwrap() = old.tunnel.mode(); }
         for name in &old.tunnel.reg.order {
             let (Some(o), Some(n)) = (old.tunnel.reg.get(name), new.tunnel.reg.get(name)) else { continue };
             if let (Some(og), Some(ng)) = (o.as_group(), n.as_group()) {
                 ng.restore_selection(&og.now());
+                ng.inherit_cursor(og);
                 // A mobile network rebuild defers probes. Preserve only known
                 // availability of unchanged nodes under the same probe policy;
                 // history stays empty, so old samples are not presented as new.

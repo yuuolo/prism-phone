@@ -51,11 +51,35 @@ fn bit(words: &[u64], i: usize) -> bool {
 
 /// The rule-set entries in an mrs file, and its behavior (`domain` / `ipcidr`).
 pub fn decode(data: &[u8]) -> Result<(String, Vec<String>)> {
+    decode_limited(data, 64 * 1024 * 1024, 1_000_000)
+}
+
+/// Resource-bounded decoding for downloaded mobile rule snapshots.
+pub fn decode_limited(data: &[u8], max_bytes: usize, max_entries: usize) -> Result<(String, Vec<String>)> {
+    // Check advertised decoder allocation before StreamingDecoder::new allocates
+    // its history window. Limiting only read_to_end doesn't bound that window.
+    ensure!(data.len()>=5 && data[..4]==[0x28,0xb5,0x2f,0xfd],"mrs: not a zstd frame");
+    let descriptor=data[4];let single=descriptor&0x20!=0;let flag=descriptor>>6;
+    let mut offset=5;
+    if !single {
+        let w=*data.get(offset).ok_or_else(||anyhow!("mrs: truncated window header"))?;offset+=1;
+        let base=1u64 << (10+(w>>3));let window=base+(base/8)*u64::from(w&7);
+        ensure!(window<=max_bytes.max(8*1024*1024) as u64,"mrs: decoder window limit");
+    }
+    offset+=[0,1,2,4][(descriptor&3) as usize];
+    let size=match flag {0=>usize::from(single),1=>2,2=>4,_=>8};
+    if size>0 {
+        let bytes=data.get(offset..offset+size).ok_or_else(||anyhow!("mrs: truncated size header"))?;
+        let mut b=[0u8;8];b[..size].copy_from_slice(bytes);let advertised=u64::from_le_bytes(b)+if size==2{256}else{0};
+        ensure!(advertised<=max_bytes as u64,"mrs: advertised size limit");
+    }
     let mut raw = Vec::new();
     ruzstd::decoding::StreamingDecoder::new(data)
         .map_err(|e| anyhow!("mrs: not zstd: {e}"))?
+        .take(max_bytes as u64 + 1)
         .read_to_end(&mut raw)
         .map_err(|e| anyhow!("mrs: zstd: {e}"))?;
+    ensure!(raw.len() <= max_bytes, "mrs: expanded size limit");
     let mut c = Cur(&raw);
     ensure!(c.take(4)? == MAGIC, "mrs: bad magic (not an mrs v1 file)");
     let behavior = c.u8()?;
@@ -63,8 +87,8 @@ pub fn decode(data: &[u8]) -> Result<(String, Vec<String>)> {
     let extra = c.len()?;
     c.take(extra)?;
     let entries = match behavior {
-        0 => domains(&mut c)?,
-        1 => cidrs(&mut c)?,
+        0 => domains(&mut c, max_entries)?,
+        1 => cidrs(&mut c, max_entries)?,
         b => bail!("mrs: behavior {b} is not supported"),
     };
     let name = if behavior == 0 { "domain" } else { "ipcidr" };
@@ -74,7 +98,7 @@ pub fn decode(data: &[u8]) -> Result<(String, Vec<String>)> {
     Ok((name.to_string(), entries))
 }
 
-fn domains(c: &mut Cur) -> Result<Vec<String>> {
+fn domains(c: &mut Cur, max_entries: usize) -> Result<Vec<String>> {
     ensure!(c.u8()? == 1, "mrs: unknown domain set version");
     let leaves = c.u64s()?;
     let bitmap = c.u64s()?;
@@ -89,10 +113,12 @@ fn domains(c: &mut Cur) -> Result<Vec<String>> {
     let mut node = 0usize;
     while node < parent.len() {
         if bit(&leaves, node) {
+            ensure!(out.len() < max_entries, "mrs: entry limit");
             // Walk up to the root: the reversed key, read leaf to root, is the domain.
             let mut key = Vec::new();
             let mut n = node;
             while n != 0 {
+                ensure!(key.len() < 255, "mrs: domain length limit");
                 key.push(label[n]);
                 n = parent[n] as usize;
             }
@@ -115,7 +141,7 @@ fn domains(c: &mut Cur) -> Result<Vec<String>> {
     Ok(out)
 }
 
-fn cidrs(c: &mut Cur) -> Result<Vec<String>> {
+fn cidrs(c: &mut Cur, max_entries: usize) -> Result<Vec<String>> {
     ensure!(c.u8()? == 1, "mrs: unknown ipcidr set version");
     let n = c.len()?;
     let mut out = Vec::new();
@@ -126,6 +152,7 @@ fn cidrs(c: &mut Cur) -> Result<Vec<String>> {
             (Some(a), Some(b)) => range_cidrs(u32::from(a) as u128, u32::from(b) as u128, 32, &mut out),
             _ => range_cidrs(u128::from(from), u128::from(to), 128, &mut out),
         }
+        ensure!(out.len() <= max_entries, "mrs: entry limit");
     }
     Ok(out)
 }
@@ -169,5 +196,16 @@ mod tests {
     #[test]
     fn rejects_garbage() {
         assert!(decode(b"not zstd").is_err());
+    }
+    #[test]
+    fn refuses_advertised_allocations_before_creating_decoder_and_bounds_output() {
+        let giant_window=[0x28,0xb5,0x2f,0xfd,0,0xff];
+        assert!(decode_limited(&giant_window,4*1024*1024,65536).unwrap_err().to_string().contains("window limit"));
+        let mut giant_content=vec![0x28,0xb5,0x2f,0xfd,0xe0];giant_content.extend(u64::MAX.to_le_bytes());
+        assert!(decode_limited(&giant_content,4*1024*1024,65536).unwrap_err().to_string().contains("advertised size"));
+        // Independent raw-block zstd frame, without a content-size field.
+        let mut compressed=vec![0x28,0xb5,0x2f,0xfd,0,0];
+        for n in 0..5 {let header=(512u32<<3)|u32::from(n==4);compressed.extend(&header.to_le_bytes()[..3]);compressed.extend([0u8;512]);}
+        assert!(decode_limited(&compressed,1024,65536).unwrap_err().to_string().contains("expanded size"));
     }
 }
