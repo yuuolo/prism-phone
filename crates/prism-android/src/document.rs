@@ -34,12 +34,11 @@ impl Document {
             self.name.len() <= 256 && !self.name.trim().is_empty(),
             "配置名称无效"
         );
-        let root = crate::yaml_document::parse(&self.source)?;
+        let mut root = crate::yaml_document::parse(&self.source)?;
         ensure!(root.is_object(), "配置须为对象");
-        ensure!(
-            root.get("outbounds").is_none() && root.get("inbounds").is_none(),
-            "此编辑通道目前仅接受 Clash 配置"
-        );
+        if root.get("outbounds").is_some() || root.get("inbounds").is_some() {
+            root = crate::full_singbox::convert(root)?;
+        }
         let input = serde_json::to_string(&root)?;
         let json = crate::script::apply(&input, &self.script, &self.name)?;
         let edited: Value = serde_json::from_str(&json)?;

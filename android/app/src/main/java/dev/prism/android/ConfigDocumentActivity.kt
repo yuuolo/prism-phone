@@ -56,7 +56,8 @@ class ConfigDocumentActivity : Activity() {
         label("完整配置与 JavaScript 覆写")
         label("编辑源配置和 JavaScript，校验后可作为连接配置；已连接时原子应用，新连接按新规则运行，旧连接保留原路径。provider 更新失败保留旧配置。")
         label("配置名称"); name=editor(1,256)
-        label("原始 Clash 配置");source=editor(8,4*1024*1024)
+        label("原始 Clash / sing-box 配置");source=editor(8,4*1024*1024)
+        label("sing-box 会先转换为 Clash，再执行下方覆写；暂不支持的字段会拒绝导入。")
         label("JavaScript · main(config, profileName) 返回配置对象");script=editor(6,128*1024)
         preview=button("执行脚本并校验"){run(false)}
         save=button("校验并保存加密草稿"){run(true)}

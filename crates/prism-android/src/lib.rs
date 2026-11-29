@@ -7,6 +7,7 @@ pub mod diagnostics;
 pub mod document;
 pub mod full;
 pub mod full_dns;
+mod full_singbox;
 pub mod dns;
 #[cfg(target_os = "android")]
 mod engine;

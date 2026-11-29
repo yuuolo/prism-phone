@@ -56,3 +56,17 @@ Android 依赖启用 QuickJS `bindgen`，因为上游没有预生成 Android 绑
 API 26 首轮连接计数断言把额外连接误判为出口错误，保留于 `artifacts/full-runtime-api26-first-failure.log`；改为检查确实使用首出口以及第二出口尚未使用后，完整专项通过。API 37 重启后首次 instrumentation 找不到目标包，重新安装同一 Debug APK 后通过，保留启动错误和 logcat，不宣称产品根因修复。
 
 仍待完成：sing-box 严格转换；完整运行模式的系统真实切网及包名/共享 UID 扩展专项；DNS/IPv6 实际链路；providers 网络更新及停止后取消；整轮 CI、原签名覆盖升级。高级协议与其他移动平台继续暂停。以上尚不能作为发布或稳定版完成的依据。
+
+## 2026-11-29 sing-box 与 DNS 后续开发（未发布）
+
+私有候选递增到 code 18，未改变公开 Beta.9、原包名、签名密钥或更新地址。新增严格的 sing-box → Clash 转换：源文档保持不变，JavaScript 接收转换后的 Clash 对象，然后经过既有完整配置准备和启用检查。此转换不解除协议验收白名单。
+
+支持基础 SOCKS5/HTTP/SS/Trojan/VLESS/AnyTLS 参数、selector 默认选择、urltest，以及 domain/suffix/keyword/regex、IP CIDR、源 CIDR、端口/范围、网络、包名和嵌套 AND/OR/invert。按 [sing-box 官方规则语义](https://sing-box.sagernet.org/configuration/route/rule/) 保留目标地址字段间的 OR，再与端口、源地址等组进行 AND；不能直接逐字段拆成独立路由。未知字段、进程规则、复杂动作、规则集、拨号参数及当前未开放协议明确拒绝；条件值不能无损转换时也拒绝。不是完整 sing-box 兼容声明。
+
+sing-box DNS 首批支持显式 final、IP 字面地址的 HTTPS/TLS/UDP/TCP 上游、命名代理 detour、ipv4_only/prefer_ipv4 及 domain/suffix 策略；DIRECT detour、隐式域名引导和未实现策略拒绝。可能改变优先级的重叠 DNS 策略拒绝。Clash 完整配置原有 fallback/hosts 仍可通过覆写配置。Android 接管入站和日志，不启动导入文件指定的服务或写入路径。
+
+新增 6 项转换专项通过，包括真实 Router 的地址 OR/端口 AND、嵌套反转、默认组选择、生成配置上的脚本、TLS 拒绝和 DNS 路径。Android 17 首轮 DNS 专项成功完成真实代理 DoH 与 hosts 路由，但首页 HTTP 301 导致预期 200 断言失败；保留 `artifacts/full-dns-api37-http301.log`，改用 `/cdn-cgi/trace` 并保留严格证书/主机名校验后，DNS 专项通过，见 `artifacts/full-network-api37.log` 中该类结果。API 26 的同类 DNS 专项也通过，见 `artifacts/full-network-api26.log`。这两份合并记录中的 providers 测试仍失败，不能称为全部通过。
+
+providers 固定 HTTPS 来源为已经提交并固定 SHA 的公开规则样例；启动 VPN 前在模拟器两条物理网络上均返回 UnknownHostException，API 26 显式指定 DNS 后仍失败。保留 `artifacts/full-provider-api37.log` 和 `artifacts/full-network-api26.log`，尚未获得 providers 在线更新成功验收，不把网络失败改成跳过或合成成功。
+
+另外修正共享快照 DNS 的 IPv6-only hosts 覆盖：原实现 fake-IP 路由后只选 IPv4，现在仅在启用 IPv6 且无 IPv4 条目时使用 IPv6；双栈仍优先 IPv4。新增 `dns_hosts_ipv6` 验证开关、双栈优先级和真实 AAAA 消息。手机修改未同步桌面，仍待 Android 实际链路及最终整轮验收。

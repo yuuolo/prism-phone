@@ -28,6 +28,14 @@ class FullRuntimeTest {
         s.getOutputStream().write("GET / HTTP/1.1\r\nHost: fixture.invalid\r\nConnection: close\r\n\r\n".toByteArray())
         s.getInputStream().readBytes().toString(Charsets.US_ASCII)
     }
+    private fun hostAddress(name:String,type:Int):java.net.InetAddress {
+        val b=java.io.ByteArrayOutputStream();java.io.DataOutputStream(b).apply{
+            writeShort(0x7128);writeShort(0x0100);writeShort(1);repeat(3){writeShort(0)}
+            name.split('.').forEach{writeByte(it.length);write(it.toByteArray(Charsets.US_ASCII))};writeByte(0);writeShort(type);writeShort(1)}
+        val q=b.toByteArray();return java.net.DatagramSocket().use{s->s.soTimeout=3000;s.connect(java.net.InetAddress.getByName("172.19.0.2"),53);s.send(java.net.DatagramPacket(q,q.size))
+            val r=java.net.DatagramPacket(ByteArray(2048),2048);s.receive(r);val size=if(type==28)16 else 4
+            assertEquals(q.size+12+size,r.length);java.net.InetAddress.getByAddress(r.data.copyOfRange(q.size+12,q.size+12+size))}
+    }
     @Test fun actualTunUsesFullGroupsUidRulesHotReloadAndLatestPolicyAfterNetworkRebuild() {
         check(Build.HARDWARE in listOf("ranchu","goldfish"))
         check(!status().optBoolean("running"))
@@ -49,6 +57,8 @@ class FullRuntimeTest {
                       - {name: second, type: socks5, server: 127.0.0.1, port: ${b.listener.localPort}}
                     proxy-groups:
                       - {name: choice, type: select, proxies: [first, second]}
+                    dns: {ipv6: true, fake-ip-filter: [aaaa.full.test]}
+                    hosts: {ipv6.full.test: '2001:db8::7', aaaa.full.test: '2001:db8::7'}
                     rules: ['MATCH,choice']
                 """.trimIndent()
                 val doc=JSONObject().put("version",1).put("name","runtime-fixture").put("source",source).put("script","")
@@ -61,6 +71,11 @@ class FullRuntimeTest {
                 val session=status().getString("sessionId");val pid=android.os.Process.myPid()
                 assertTrue(status().getBoolean("fullConfig"))
                 assertTrue(request().endsWith("OK"));assertTrue(a.count.get()>=1);assertEquals(0,b.count.get())
+                assertArrayEquals(java.net.InetAddress.getByName("2001:db8::7").address,hostAddress("aaaa.full.test",28).address)
+                val fake=hostAddress("ipv6.full.test",1);assertTrue(fake.hostAddress!!.startsWith("198.18."))
+                val beforeV6=a.ipv6Count.get()
+                Socket().use{s->s.soTimeout=4000;s.connect(InetSocketAddress(fake,80),4000);s.getOutputStream().write("GET / HTTP/1.1\r\nHost: ipv6.full.test\r\nConnection: close\r\n\r\n".toByteArray());assertTrue(s.getInputStream().readBytes().toString(Charsets.US_ASCII).endsWith("OK"))}
+                assertTrue("IPv6-only hosts must be sent to SOCKS as an IPv6 address",a.ipv6Count.get()>beforeV6)
                 store.control("select",JSONObject().put("group","choice").put("member","second"))
                 assertTrue(request().endsWith("OK"));assertEquals(1,b.count.get())
                 // UID matching is exercised by a real TUN socket, not fabricated metadata.

@@ -316,7 +316,9 @@ impl Resolver {
     /// Static overrides are applied after routing, preserving domain rules.
     pub fn host_override(&self,host:&str)->Option<IpAddr> {
         if !self.fake_ip_hosts {return None}
-        self.hosts.get(&host.trim_end_matches('.').to_ascii_lowercase())?.iter().copied().find(|ip|ip.is_ipv4())
+        let addresses=self.hosts.get(&host.trim_end_matches('.').to_ascii_lowercase())?;
+        addresses.iter().copied().find(|ip|ip.is_ipv4())
+            .or_else(||self.ipv6.then(||addresses.iter().copied().find(|ip|ip.is_ipv6())).flatten())
     }
 
     /// Real addresses of `host` for outgoing connections.
