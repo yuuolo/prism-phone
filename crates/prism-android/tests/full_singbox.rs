@@ -63,6 +63,24 @@ fn nested_logic_inversion_and_script_operate_on_generated_clash() {
     );
     assert_eq!(target(&result.profile, "override.test", 80, None), "DIRECT");
 }
+
+#[test]
+fn leading_dot_suffix_excludes_apex_in_routes_and_dns_policies() {
+    let mut r = base();
+    r["route"]["rules"] = json!([{"domain_suffix":".example.test","outbound":"blocked"}]);
+    r["dns"] = json!({"servers":[{"tag":"main","type":"https","server":"1.1.1.1","detour":"edge"}],"final":"main","strategy":"ipv4_only","rules":[{"domain_suffix":".example.test","server":"main"}]});
+    let result = doc(r, "").preview().unwrap();
+    assert_eq!(target(&result.profile, "example.test", 443, None), "choice");
+    assert_eq!(
+        target(&result.profile, "a.example.test", 443, None),
+        "REJECT"
+    );
+    assert_eq!(
+        target(&result.profile, "b.a.example.test", 443, None),
+        "REJECT"
+    );
+    assert_eq!(result.profile.dns.nameserver_policy[0].0, ".example.test");
+}
 #[test]
 fn unsupported_or_malformed_semantics_are_never_dropped() {
     for rule in [

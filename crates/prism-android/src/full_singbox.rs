@@ -167,8 +167,17 @@ fn condition(v: &Value, depth: usize) -> Result<String> {
                             ensure!(a > 0 && a <= b, "sing-box 端口范围无效");
                             p = format!("{a}-{b}");
                         }
-                        if field == "domain_suffix" {
-                            p = p.trim_start_matches('.').into();
+                        if field == "domain_suffix" && p.starts_with('.') {
+                            let suffix = p.strip_prefix('.').unwrap();
+                            ensure!(!suffix.starts_with('.'), "域名后缀无效");
+                            alternatives.push(combine(
+                                "AND",
+                                vec![
+                                    atom(kind, suffix)?,
+                                    combine("NOT", vec![atom("DOMAIN", suffix)?])?,
+                                ],
+                            )?);
+                            continue;
                         }
                         if field == "network" {
                             ensure!(
@@ -599,9 +608,20 @@ fn dns_convert(dns: &Value, fix: &impl Fn(&str) -> String) -> Result<Value> {
             for (field, prefix) in [("domain", ""), ("domain_suffix", "+.")] {
                 if let Some(v) = rule.get(field) {
                     for domain in strings(v)? {
-                        let domain = domain.trim_start_matches('.');
+                        let prefix = if field == "domain_suffix" && domain.starts_with('.') {
+                            "."
+                        } else {
+                            prefix
+                        };
+                        let domain = if field == "domain_suffix" {
+                            domain.strip_prefix('.').unwrap_or(&domain)
+                        } else {
+                            domain.as_str()
+                        };
                         ensure!(
-                            !domain.is_empty() && !domain.contains(['*', ',', '#', '&']),
+                            !domain.is_empty()
+                                && !domain.starts_with('.')
+                                && !domain.contains(['*', ',', '#', '&']),
                             "DNS 策略域名无效"
                         );
                         let pattern = format!("{prefix}{domain}");
@@ -625,10 +645,12 @@ fn dns_convert(dns: &Value, fix: &impl Fn(&str) -> String) -> Result<Value> {
             }
             let (ad, asu) = a
                 .strip_prefix("+.")
+                .or_else(|| a.strip_prefix('.'))
                 .map(|d| (d, true))
                 .unwrap_or((a.as_str(), false));
             let (bd, bsu) = b
                 .strip_prefix("+.")
+                .or_else(|| b.strip_prefix('.'))
                 .map(|d| (d, true))
                 .unwrap_or((b.as_str(), false));
             let ad = ad.to_ascii_lowercase();

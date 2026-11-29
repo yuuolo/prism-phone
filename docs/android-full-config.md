@@ -70,3 +70,9 @@ sing-box DNS 首批支持显式 final、IP 字面地址的 HTTPS/TLS/UDP/TCP 上
 providers 固定 HTTPS 来源为已经提交并固定 SHA 的公开规则样例；启动 VPN 前在模拟器两条物理网络上均返回 UnknownHostException，API 26 显式指定 DNS 后仍失败。保留 `artifacts/full-provider-api37.log` 和 `artifacts/full-network-api26.log`，尚未获得 providers 在线更新成功验收，不把网络失败改成跳过或合成成功。
 
 另外修正共享快照 DNS 的 IPv6-only hosts 覆盖：原实现 fake-IP 路由后只选 IPv4，现在仅在启用 IPv6 且无 IPv4 条目时使用 IPv6；双栈仍优先 IPv4。新增 `dns_hosts_ipv6` 验证开关、双栈优先级和真实 AAAA 消息。手机修改未同步桌面，仍待 Android 实际链路及最终整轮验收。
+
+冻结的 `a98eef0` 本地补验通过：双架构 JNI、Debug/Release、JVM、双 Lint（0 errors，33 warnings）、Release 16 KiB zipalign；共享内核 91 项单元、4 项 fallback、3 项 DNS 隐私与 1 项 IPv6 hosts 专项均通过。API 26 与 API 37 分别完整通过 5 项完整配置/实际 DNS 专项，见 `artifacts/full-dns-api26-frozen.log`（8.538 秒）、`artifacts/full-dns-api37-frozen.log`（9.932 秒）。包括真实公共代理 DoH/fallback/严格 TLS HTTP 200、AAAA、fake-IP 后 IPv6-only hosts 地址确实发送给 SOCKS、UID 分流、热重载、版本冲突与存储。这些 IPv6 用例验证 TUN 到代理的 IPv6 地址语义，不代表公网 IPv6 或真实双网切换完成。
+
+该冻结源码的本地未签名 Release 为 28,391,501 字节，SHA-256 `f39ba12708c584a2d95a6e8d459dde1a8805fbc65fd7c22b55a0b16b37ea1ad8`，不是 CI 发布产物。专用调试实例因本机调试证书变化重新安装；没有清除或卸载原签名升级实例，因此不把这些调试安装当作升级兼容证据。
+
+后续复核 [上游 matcher](https://github.com/SagerNet/sing/blob/dev/common/domain/matcher.go) 补正前导点后缀：`.example.test` 仅匹配子域，不匹配根域。路由转换为 suffix AND NOT apex；DNS 转成 sub-only 模式。增加第 7 项转换回归，根域/多层子域/DNS 策略验证通过。旧提交的 CI `46277349421` 在构建期间主动取消，不计为整轮通过，须由修正提交重新验收。providers 网络成功、全套后台、原签名覆盖升级仍未完成；本轮没有发布。
