@@ -80,7 +80,10 @@ class FullConfigStore(context:Context) {
             val active=manager.activeNetwork;val activeCaps=active?.let{manager.getNetworkCapabilities(it)}
             val physical=if(active!=null&&activeCaps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)==false)active else manager.allNetworks
                 .mapNotNull{network->manager.getNetworkCapabilities(network)?.takeIf{it.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)&&!it.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)}?.let{network to it}}
-                .maxByOrNull{(_,caps)->(if(caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED))4 else 0)+(if(activeCaps!=null&&listOf(android.net.NetworkCapabilities.TRANSPORT_WIFI,android.net.NetworkCapabilities.TRANSPORT_CELLULAR,android.net.NetworkCapabilities.TRANSPORT_ETHERNET).any{caps.hasTransport(it)&&activeCaps.hasTransport(it)})8 else 0)}?.first
+                .maxByOrNull{(_,caps)->ProviderNetworkPreference.score(
+                    caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                    activeCaps!=null&&listOf(android.net.NetworkCapabilities.TRANSPORT_WIFI,android.net.NetworkCapabilities.TRANSPORT_CELLULAR,android.net.NetworkCapabilities.TRANSPORT_ETHERNET).any{caps.hasTransport(it)&&activeCaps.hasTransport(it)},
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI),caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET))}?.first
                 ?: error("没有可用的系统物理网络")
             val c=physical.openConnection(url) as HttpsURLConnection
             c.connectTimeout=remaining;c.readTimeout=remaining;c.instanceFollowRedirects=false;c.useCaches=false
