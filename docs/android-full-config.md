@@ -76,3 +76,7 @@ providers 固定 HTTPS 来源为已经提交并固定 SHA 的公开规则样例�
 该冻结源码的本地未签名 Release 为 28,391,501 字节，SHA-256 `f39ba12708c584a2d95a6e8d459dde1a8805fbc65fd7c22b55a0b16b37ea1ad8`，不是 CI 发布产物。专用调试实例因本机调试证书变化重新安装；没有清除或卸载原签名升级实例，因此不把这些调试安装当作升级兼容证据。
 
 后续复核 [上游 matcher](https://github.com/SagerNet/sing/blob/dev/common/domain/matcher.go) 补正前导点后缀：`.example.test` 仅匹配子域，不匹配根域。路由转换为 suffix AND NOT apex；DNS 转成 sub-only 模式。增加第 7 项转换回归，根域/多层子域/DNS 策略验证通过。旧提交的 CI `46277349421` 在构建期间主动取消，不计为整轮通过，须由修正提交重新验收。providers 网络成功、全套后台、原签名覆盖升级仍未完成；本轮没有发布。
+
+最终页面补正：新增控制项后，校验结果位于当前视口之外；开始处理和完成时主动滚动到结果。保留 `artifacts/full-singbox-api37-final.log` 中页面反馈断言失败及 XML，不放宽结果断言。完成构建后重新安装，API 37 全部 6 项编辑测试通过（`artifacts/full-config-result-api37-final.log`，8.424 秒）；API 26 最终组合的 11 项完整配置/DNS/编辑测试全部通过（`artifacts/full-config-api26-final.log`，11.445 秒）。最终双架构 JNI、Debug/Release、JVM 和双 Lint 均通过。页面补正后的本地未签名 APK 为 28,414,845 字节，SHA-256 `6c0b149ef8c9b88c52548357f196d4bf7bba382439230c931339c9f43fde3676`，16 KiB zipalign 通过；仅为本地开发产物，未发布。
+
+本机曾尝试为专用模拟器提供循环转发到正常校验公共 DoH 的 loopback DNS 环境夹具；未收到模拟器查询，providers 仍报 UnknownHostException，未改变产品下载器或合成 DNS 成功。夹具已停止。providers 在线成功、全套 CI/后台、原签名覆盖及真机条件依然待验收。

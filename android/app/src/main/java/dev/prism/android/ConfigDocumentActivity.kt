@@ -79,13 +79,17 @@ class ConfigDocumentActivity : Activity() {
         } catch(_:Exception) {result.text="无法读取加密配置，请返回后重试";preview.isEnabled=false;save.isEnabled=false}
     }
     private fun document()=JSONObject().put("version",1).put("name",name.text.toString()).put("source",source.text.toString()).put("script",script.text.toString())
+    private fun showResult(message:String) {
+        result.text=message
+        result.post {if(!isDestroyed&&!isFinishing)result.requestRectangleOnScreen(android.graphics.Rect(0,0,result.width,result.height),false)}
+    }
     private fun work(action:()->String) {
         if(busy)return
         busy=true;actions.forEach{it.isEnabled=false};name.isEnabled=false;source.isEnabled=false;script.isEnabled=false
-        result.text="正在处理…"
+        showResult("正在处理…")
         io.execute {
             val message=try{action()}catch(e:Exception){e.message ?: "处理失败，原配置保留"}
-            main.post {if(!isDestroyed&&!isFinishing){result.text=message;busy=false;actions.forEach{it.isEnabled=true};name.isEnabled=true;source.isEnabled=true;script.isEnabled=true}}
+            main.post {if(!isDestroyed&&!isFinishing){showResult(message);busy=false;actions.forEach{it.isEnabled=true};name.isEnabled=true;source.isEnabled=true;script.isEnabled=true}}
         }
     }
     private fun run(persist:Boolean) {
