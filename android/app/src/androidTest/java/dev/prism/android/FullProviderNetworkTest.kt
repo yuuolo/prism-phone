@@ -26,11 +26,11 @@ class FullProviderNetworkTest {
         if(Build.VERSION.SDK_INT>=37)shell("pm grant ${context.packageName} ${LocalNetworkAccess.permission}")
         VpnSmokeTest.Socks().use { socks -> try {
             file.delete();val legacy=ProfileStore(context);legacy.save(legacy.load().put("firstRunData",false).put("adblock",JSONObject().put("enabled",false)))
-            val url="https://raw.githubusercontent.com/yuuolo/prism-phone/89863174fc736e7c8ade565f2045203c5e496d3d/crates/prism-core/tests/data/dom.yaml"
+            val url="https://raw.githubusercontent.com/yuuolo/prism-phone/89863174fc736e7c8ade565f2045203c5e496d3d/crates/prism-core/tests/data/ip.yaml"
             val source="""
                 proxies: [{name: edge, type: socks5, server: 127.0.0.1, port: ${socks.listener.localPort}}]
                 rule-providers:
-                  public-fixture: {type: http, behavior: domain, interval: 0, url: '$url'}
+                  public-fixture: {type: http, behavior: ipcidr, interval: 0, url: '$url'}
                 rules: ['UID,${android.os.Process.myUid()},REJECT', 'RULE-SET,public-fixture,REJECT', 'MATCH,edge']
             """.trimIndent()
             val doc=JSONObject().put("version",1).put("name","provider-network-fixture").put("source",source).put("script","")
@@ -54,7 +54,7 @@ class FullProviderNetworkTest {
             val refreshed=store.prepare(doc,false)
             assertEquals(first.result.getString("digest"),refreshed.result.getString("digest"))
             assertEquals(before,store.load().toString())
-            val bad=JSONObject(doc.toString()).put("source",source.replace("/data/dom.yaml","/data/missing-provider.yaml"))
+            val bad=JSONObject(doc.toString()).put("source",source.replace("/data/ip.yaml","/data/missing-provider.yaml"))
             assertTrue(runCatching{store.prepare(bad,false)}.isFailure)
             assertEquals(before,store.load().toString())
             store.refreshActive{false};assertEquals(before,store.load().toString())
