@@ -1,6 +1,6 @@
 # Android 高级能力扩展（当前 Beta.10）
 
-Beta.11 工作区正在补充配置兼容、Providers 和应用统计/可视化，详见[本轮扩展](android-config-extensions.md)；以下交付表仍按已公开的 Beta.10 计。
+Beta.11 工作区已补充内联规则集、Providers 请求头/命名代理下载、应用统计和连接路径图，完整软件 CI 通过；范围与待发布条件见[本轮扩展](android-config-extensions.md)。以下交付表仍按已公开的 Beta.10 计。
 
 2026-11-26 用户调整优先级：高级协议接入暂停，先完成完整配置与 JavaScript 脚本、高级分流、运行中修改、多代理组和 DNS。当前进度见 [完整配置工作记录](android-full-config.md)。
 

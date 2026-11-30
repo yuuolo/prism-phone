@@ -11,6 +11,8 @@ Prism 手机端独立仓库。当前交付 Android Beta，原生 Kotlin 界面�
 - [移动端平台边界](docs/mobile.md)
 - [迁移来源与升级兼容](docs/repository-migration.md)
 
+开发分支 Beta.11 候选已通过完整软件 CI，增加内联 sing-box 规则集、Providers 请求头/命名代理下载、应用流量排行和连接路径图；[范围与验收](docs/android-config-extensions.md)。公开下载仍为上述 Beta.10。
+
 ## 构建
 
 需要 JDK 17、Android SDK 37.0 / Build Tools 37.0.0、NDK 28.2.13676358、Rust Android targets 和 cargo-ndk 4.0.0。完整构建及模拟器验证见 [Android CI](.github/workflows/android.yml)。

@@ -1,6 +1,6 @@
 # Android 配置、Providers 与应用可视化扩展
 
-当前工作区为 Beta.11 候选（code 19），公开版本仍为 Beta.10。包名、原签名、加密配置和新旧更新通道保持兼容。新增协议、iOS 与 HarmonyOS NEXT 继续暂停。
+当前工作区为 Beta.11 候选（code 19），完整软件 CI 已通过，公开版本仍为 Beta.10。本轮未修改包名、签名配置、加密配置和新旧更新通道；尚未执行候选的原签名实际覆盖升级。新增协议、iOS 与 HarmonyOS NEXT 继续暂停。
 
 ## 配置兼容
 
@@ -36,4 +36,12 @@ API 26 和 API 37 / 16 KiB 各四项本地专项通过：历史 v1→v2 迁移�
 
 保留首轮失败：两系统的应用排行界面用例误把统计周期 Spinner 作为滚动目标，保存的 XML/截图显示下拉菜单已打开；改为明确选择内容 ScrollView 后通过，没有删掉页面断言。本机物理网络的旧 provider 公开地址仍报 UnknownHostException，未将其改为跳过或合成成功；命名代理的公开 HTTPS 路径已经实际通过。另一次从 adb 启动第二个 uiautomator 与正在运行的 instrumentation 冲突，产生的是工具进程的 UiAutomationService 重复注册异常，未作为产品崩溃修复。后续页面取证由当前 instrumentation 自己完成。
 
-[首轮 CI 46407803957](https://github.com/yuuolo/prism-phone/actions/runs/46407803957)在构建期间主动取消，不能算作整轮通过。复核[上游规则集专项](https://github.com/SagerNet/sing-box/blob/testing/route/rule/rule_set_semantics_test.go)后增加了实际 Router 回归，原候选会将外层 UDP 与内层 TCP 错误合并为 OR，已保存失败结果 `artifacts/extensions-singbox-nongroup-before.log`；现仅合并四类地址/端口组，非分组条件独立 AND，并增加不同规则集不能跨集合拼接的测试。修正后的 sing-box 十项通过。最终候选仍须重新核对全套设备回归、公开物理网络 provider 和独立后台原始报告。真机切网、长时后台/耗电、公网 IPv6 和另一设备局域网共享条件仍待补齐。
+[首轮 CI 46407803957](https://github.com/yuuolo/prism-phone/actions/runs/46407803957)在构建期间主动取消，不能算作整轮通过。复核[上游规则集专项](https://github.com/SagerNet/sing-box/blob/testing/route/rule/rule_set_semantics_test.go)后增加了实际 Router 回归，原候选会将外层 UDP 与内层 TCP 错误合并为 OR，已保存失败结果 `artifacts/extensions-singbox-nongroup-before.log`；现仅合并四类地址/端口组，非分组条件独立 AND，并增加不同规则集不能跨集合拼接的测试。修正后的 sing-box 十项通过。随后由下述最终候选重新完成全套设备回归、公开物理网络 provider 和独立后台原始报告核验。真机切网、长时后台/耗电、公网 IPv6 和另一设备局域网共享条件仍待补齐。
+
+修正源码 `d9f1f751897197dd789db3df627eaaf758c29622` 已重新构建双架构 JNI、Debug/Release、双 Lint 和 15 项 JVM 测试，16 KiB 对齐及无测试网络/全包枚举权限检查通过。API 26 与 API 37 各 14 项完整配置、页面、存储、真实应用流量、热重载、命名代理与实际加密 DNS 专项全部通过，见本地 `artifacts/extensions-full-config-fixed-api26.log`、`extensions-full-config-fixed-api37.log`。两台可丢弃调试模拟器和本轮测试中继已关闭，三个原签名升级样本未改动。
+
+[最终开发 CI 46408723056](https://github.com/yuuolo/prism-phone/actions/runs/46408723056)的构建和两套设备任务全部通过，包括 44 项手机 Rust、10 项 sing-box 转换、88 项 Linux 共享内核及既有互通/构建回归。双系统各 40 项主回归、WS/gRPC 各一项，共 84 项设备测试通过；两端各两项 provider 网络测试实际通过，补齐本机物理网络解析失败所缺的干净环境证据。
+
+两份设备 ZIP 的官方摘要已下载核对，八份独立 180 秒后台报告均逐字段通过：强制 IDLE、原 PID/VPN、前/空闲/恢复三个阶段的冷 fake-IP DNS、严格 TLS 与 HTTP 200、用户断开保持停止和断开负对照拒绝。Android 17 实测页大小 16384。Android 8 归档 SHA-256 为 `deebbc67d1c8667e59597e589fe46782f76ce13a8cae63abd4c7f5b467d300ae`，Android 17 为 `51d339d5058c441be5f6f11619778efaf53fdd1be8ae01a298de97b5c2d5c9e9`。
+
+未签名 APK 为 27,833,884 字节，官方 ZIP SHA-256 `631fcec547d5e7268d0a5fd9cc2656cbbb8e797ca254a5eb59d37d1edbc94d14` 已下载匹配，APK SHA-256 为 `1192c5bc1bf4e0d835a7b786f6f58456098c332c5fe5bbbc5f8de45b03061530`。本地 Windows APK 的摘要不同，另存 `artifacts/extensions-local-proof.json`，不混用为 CI 产物。最终原始证据位于 `artifacts/beta11-dev-ci/`；本轮未发布 Beta.11，也未改动公开更新通道。原签名实际覆盖、真机长时及完整兼容目标的剩余范围继续保留，不将短时软件验收当作稳定版。

@@ -1,5 +1,7 @@
 # Android 按应用分流与节点质量
 
+本文下方描述 Beta.6/7 的 VPN 接管名单与质量历史。Beta.10 已另支持 VPN 内包名/UID 规则；Beta.11 候选增加实际载荷的应用/UID 日月统计、排行和活跃连接路径图，完整软件 CI 通过，尚未发布。当前范围见[扩展与验收](android-config-extensions.md)，勿将旧版“仅 VPN 包含/排除”边界当作完整配置模式的能力上限。
+
 Beta.6 已发布下列两项，当前 Beta.7 同时修正主页接管与 DNS 保护范围提示，完整发布结果见[发布说明](releases/android-0.2.0-beta.7.md)。既有规则、代理链、优选、广告拦截及升级方式保留。原七项高级目标的剩余范围见[路线](android-advanced.md)。
 
 ## 按应用控制 VPN 接管
