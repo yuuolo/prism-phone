@@ -26,7 +26,7 @@ def read_exact(sock, size):
     return bytes(data)
 
 
-def serve(client, chain_first=False, acceptance_domains=False):
+def serve(client, chain_first=False, acceptance_domains=False, provider_fixture=False):
     connection_id = next(connection_ids)
     def log(message):
         print(f"relay {connection_id}: {message}", flush=True)
@@ -56,7 +56,8 @@ def serve(client, chain_first=False, acceptance_domains=False):
             dot_port = 853 if acceptance_domains and port == 853 else 443
             allowed = ("127.0.0.1", 19090) if chain_first else ("1.1.1.1", dot_port)
             fixed_domain = acceptance_domains and not chain_first and host in ("one.one.one.one", "cloudflare-dns.com") and port == 443
-            if (version, command, reserved) != (5, 1, 0) or not ((host, port) == allowed or fixed_domain):
+            fixed_provider = provider_fixture and not chain_first and host == "raw.githubusercontent.com" and port == 443
+            if (version, command, reserved) != (5, 1, 0) or not ((host, port) == allowed or fixed_domain or fixed_provider):
                 log("target rejected by fixed allowlist")
                 client.sendall(b"\x05\x02\x00\x01" + bytes(6))
                 return
@@ -66,7 +67,7 @@ def serve(client, chain_first=False, acceptance_domains=False):
             with socket.create_connection(destination, timeout=10) as remote:
                 client.sendall(b"\x05\x00\x00\x01" + bytes(6))
                 # Only fixed allowlisted labels; never log arbitrary destinations.
-                label = "fixed second SOCKS hop" if chain_first else (host if fixed_domain else "fixed DoT upstream" if port == 853 else "fixed DoH upstream")
+                label = "fixed second SOCKS hop" if chain_first else ("fixed provider fixture" if fixed_provider else host if fixed_domain else "fixed DoT upstream" if port == 853 else "fixed DoH upstream")
                 log("forwarding to " + label)
                 remote.settimeout(12)
                 uploaded = downloaded = 0
@@ -97,6 +98,7 @@ def main():
     parser.add_argument("--port", type=int)
     parser.add_argument("--chain-first", action="store_true", help="Only forward to the fixed loopback second hop; never arbitrary targets")
     parser.add_argument("--acceptance-domains", action="store_true", help="Permit the two fixed public TLS names for cold native DNS acceptance")
+    parser.add_argument("--provider-fixture", action="store_true", help="Permit only the fixed public GitHub raw HTTPS host for provider acceptance")
     args = parser.parse_args()
     port = args.port if args.port is not None else (19092 if args.chain_first else 19090)
     if not 1024 <= port <= 65535:
@@ -104,7 +106,7 @@ def main():
     slots = threading.BoundedSemaphore(8)
     def bounded_serve(client):
         try:
-            serve(client, args.chain_first, args.acceptance_domains)
+            serve(client, args.chain_first, args.acceptance_domains, args.provider_fixture)
         finally:
             slots.release()
     with socket.socket() as listener, concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:

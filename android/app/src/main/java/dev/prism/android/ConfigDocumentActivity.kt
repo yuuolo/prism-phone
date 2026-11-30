@@ -63,6 +63,7 @@ class ConfigDocumentActivity : Activity() {
         save=button("校验并保存加密草稿"){run(true)}
         button("从已有节点生成完整配置"){generate()}
         button("更新 providers、校验并应用"){applyFull(false)}
+        label("provider 可使用 header 请求头和 proxy 下载代理。指定代理须存在于当前已连接配置；首次可先连接已有节点，或导入 provider 文件后使用缓存。带请求头的跨来源重定向会被拒绝。")
         button("使用缓存/导入文件、校验并应用"){applyFull(true)}
         button("导入 provider 文件"){chooseProvider()}
         button("查看代理组与检测结果"){startActivity(Intent(this,GroupsActivity::class.java))}

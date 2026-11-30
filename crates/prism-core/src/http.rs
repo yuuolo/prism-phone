@@ -26,6 +26,11 @@ impl Response {
 /// Reads one response. Without Content-Length or chunked encoding the body
 /// runs to EOF (only valid when the request said `Connection: close`).
 pub async fn read_response<S: AsyncRead + Unpin>(s: &mut S) -> io::Result<Response> {
+    read_response_limited(s, usize::MAX).await
+}
+
+/// Reject oversized lengths before allocation, including chunk metadata.
+pub async fn read_response_limited<S: AsyncRead + Unpin>(s: &mut S, limit: usize) -> io::Result<Response> {
     let mut head = Vec::with_capacity(512);
     while !head.ends_with(b"\r\n\r\n") {
         if head.len() > 32 * 1024 {
@@ -45,12 +50,22 @@ pub async fn read_response<S: AsyncRead + Unpin>(s: &mut S) -> io::Result<Respon
         .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
         .collect();
     let get = |n: &str| headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| v.clone());
+    if limit!=usize::MAX {
+        let lengths:Vec<_>=headers.iter().filter(|(k,_)|k.eq_ignore_ascii_case("content-length")).collect();
+        let encodings:Vec<_>=headers.iter().filter(|(k,_)|k.eq_ignore_ascii_case("transfer-encoding")).collect();
+        if lengths.len()>1 || encodings.len()>1 || (!lengths.is_empty()&&!encodings.is_empty())
+            || lengths.first().is_some_and(|(_,v)|v.parse::<usize>().is_err())
+            || encodings.first().is_some_and(|(_,v)|!v.eq_ignore_ascii_case("chunked")) {
+            return Err(other("http: ambiguous or unsupported response framing"));
+        }
+    }
     let mut body = Vec::new();
     if status == 204 || status == 304 {
     } else if get("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
         loop {
             let mut line = Vec::new();
             while !line.ends_with(b"\r\n") {
+                if line.len() >= 8192 {return Err(other("http: chunk header too long"));}
                 line.push(s.read_u8().await?);
             }
             let size_text = String::from_utf8_lossy(&line[..line.len() - 2]).into_owned();
@@ -61,6 +76,7 @@ pub async fn read_response<S: AsyncRead + Unpin>(s: &mut S) -> io::Result<Respon
                 loop {
                     let mut t = Vec::new();
                     while !t.ends_with(b"\r\n") {
+                        if t.len() >= 8192 {return Err(other("http: trailer too long"));}
                         t.push(s.read_u8().await?);
                     }
                     if t == b"\r\n" {
@@ -70,16 +86,22 @@ pub async fn read_response<S: AsyncRead + Unpin>(s: &mut S) -> io::Result<Respon
                 break;
             }
             let start = body.len();
-            body.resize(start + size, 0);
+            let end=start.checked_add(size).filter(|n|*n<=limit).ok_or_else(||other("http: body too large"))?;
+            body.resize(end, 0);
             s.read_exact(&mut body[start..]).await?;
             let mut crlf = [0u8; 2];
             s.read_exact(&mut crlf).await?;
+            if crlf!=*b"\r\n" {return Err(other("http: bad chunk delimiter"));}
         }
     } else if let Some(len) = get("content-length").and_then(|v| v.parse::<usize>().ok()) {
+        if len>limit {return Err(other("http: body too large"));}
         body.resize(len, 0);
         s.read_exact(&mut body).await?;
     } else {
-        s.read_to_end(&mut body).await?;
+        let mut buf=[0;16384];
+        loop {let n=s.read(&mut buf).await?;if n==0 {break}
+            if body.len().checked_add(n).is_none_or(|n|n>limit) {return Err(other("http: body too large"));}
+            body.extend_from_slice(&buf[..n]);}
     }
     Ok(Response { status, headers, body })
 }
@@ -156,5 +178,14 @@ mod tests {
 
         let mut e: &[u8] = b"HTTP/1.0 200 OK\r\n\r\nto-eof";
         assert_eq!(read_response(&mut e).await.unwrap().body, b"to-eof");
+    }
+    #[tokio::test]
+    async fn bounded_body_rejects_allocations_and_bad_chunks() {
+        for raw in [
+            &b"HTTP/1.1 200 OK\r\nContent-Length: 999999999999\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nfffffffffffffff\r\n"[..],
+            &b"HTTP/1.0 200 OK\r\n\r\ntoolong"[..],
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nxXX0\r\n\r\n"[..],
+        ] {let mut input=raw;assert!(read_response_limited(&mut input,4).await.is_err());}
     }
 }

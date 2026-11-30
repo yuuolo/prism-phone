@@ -57,7 +57,7 @@ class ConnectionsActivity : Activity() {
         val mode=runCatching {ProfileStore(this).load().optString("mode","rule")}.getOrDefault("rule")
         root.addView(label("流量路由：${MobileDefaults.modeName(mode)}模式 · 下方显示实际命中规则与出口",13f))
         search=EditText(this).apply {
-            hint="搜索目的地、规则或出站链"; isSingleLine=true
+            hint="搜索包名、UID、目的地、规则或出站链"; isSingleLine=true
             filters=arrayOf(InputFilter.LengthFilter(200)); setText(saved?.getString("search","") ?: "")
             contentDescription="搜索连接"
         }; root.addView(search)
@@ -116,12 +116,20 @@ class ConnectionsActivity : Activity() {
                 summary.text="活跃 ${page.getInt("total")} · 匹配 $count · ${if(count==0) 0 else offset+1}–${offset+connections.length()}"
                 previous.isEnabled=offset>0; next.isEnabled=offset+connections.length()<count
                 rows.removeAllViews()
+                val paths=(0 until minOf(6,connections.length())).map{i->val c=connections.getJSONObject(i)
+                    Triple(if(c.isNull("uid"))"归属未知"else "UID ${c.getLong("uid")}",
+                        c.getJSONArray("chains").let{a->(0 until a.length()).map{a.getString(it)}.asReversed().joinToString(" → ")},c.getString("destination"))}
+                if(paths.isNotEmpty()){
+                    rows.addView(label("连接路径图 · 当前页前 ${paths.size} 条",16f))
+                    rows.addView(ConnectionMapView(this,paths),LinearLayout.LayoutParams(-1,-2))
+                }
                 for(i in 0 until connections.length()) {
                     val c=connections.getJSONObject(i); val panel=LinearLayout(this).apply {
                         orientation=LinearLayout.VERTICAL; setPadding(dp(14),dp(10),dp(14),dp(10))
                         background=PrismStyle.shape(android.graphics.Color.WHITE,dp(14).toFloat())
                     }
                     panel.addView(label(c.getString("destination"),17f))
+                    panel.addView(label(AppIdentity.label(this,c),12f))
                     val chain=c.getJSONArray("chains"); val path=(0 until chain.length()).map {chain.getString(it)}.asReversed().joinToString(" → ")
                     panel.addView(label("${c.getString("network").uppercase()} · ${c.getString("rule")} ${c.getString("rulePayload")}\n出站链：$path\n↑ ${bytes(c.getLong("upload"))}    ↓ ${bytes(c.getLong("download"))}",13f))
                     panel.addView(button("关闭此连接") {confirmClose(page.getString("sessionId"),c.getString("id"),c.getString("destination"))})

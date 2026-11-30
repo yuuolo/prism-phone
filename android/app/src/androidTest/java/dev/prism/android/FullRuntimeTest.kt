@@ -71,6 +71,30 @@ class FullRuntimeTest {
                 val session=status().getString("sessionId");val pid=android.os.Process.myPid()
                 assertTrue(status().getBoolean("fullConfig"))
                 assertTrue(request().endsWith("OK"));assertTrue(a.count.get()>=1);assertEquals(0,b.count.get())
+                val appCounts=JSONObject(CoreBridge.traffic()).getJSONArray("apps")
+                val mine=(0 until appCounts.length()).map{appCounts.getJSONObject(it)}.single{!it.isNull("uid")&&it.getInt("uid")==android.os.Process.myUid()}
+                assertTrue(mine.getLong("upload")>0);assertTrue(mine.getLong("download")>0)
+                assertTrue((0 until mine.getJSONArray("packages").length()).any{mine.getJSONArray("packages").getString(it)==context.packageName})
+                val checkpoint=java.util.concurrent.CountDownLatch(1)
+                PrismVpnService.flushTraffic{checkpoint.countDown()};assertTrue(checkpoint.await(10,java.util.concurrent.TimeUnit.SECONDS))
+                val device=androidx.test.uiautomator.UiDevice.getInstance(instrumentation)
+                context.startActivity(Intent(context,TrafficHistoryActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                assertTrue(device.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.textStartsWith("合计 ↑")),10000))
+                val scroll=androidx.test.uiautomator.UiScrollable(androidx.test.uiautomator.UiSelector().className("android.widget.ScrollView"))
+                val screenshots=java.io.File(context.getExternalFilesDir(null),"screenshots").also{it.mkdirs()}
+                try{
+                    assertTrue(scroll.scrollIntoView(androidx.test.uiautomator.UiSelector().text("应用流量排行")))
+                    assertTrue(scroll.scrollIntoView(androidx.test.uiautomator.UiSelector().textContains(context.packageName)))
+                }catch(e:Throwable){device.dumpWindowHierarchy(java.io.File(screenshots,"application-traffic-failure.xml"));device.takeScreenshot(java.io.File(screenshots,"application-traffic-failure.png"));throw e}
+                assertTrue(device.takeScreenshot(java.io.File(screenshots,"application-traffic.png")))
+                Socket().use{hold->
+                    hold.soTimeout=4000;hold.connect(InetSocketAddress("203.0.113.7",80),4000)
+                    hold.getOutputStream().write("GET /hold HTTP/1.1\r\nHost: fixture.invalid\r\n\r\n".toByteArray())
+                    val header=ByteArray(12);java.io.DataInputStream(hold.getInputStream()).readFully(header)
+                    context.startActivity(Intent(context,ConnectionsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    assertTrue(device.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.textContains("连接路径图 · 当前页前")),10000))
+                    assertTrue(device.takeScreenshot(java.io.File(screenshots,"connection-paths.png")))
+                }
                 assertArrayEquals(java.net.InetAddress.getByName("2001:db8::7").address,hostAddress("aaaa.full.test",28).address)
                 val fake=hostAddress("ipv6.full.test",1);assertTrue(fake.hostAddress!!.startsWith("198.18."))
                 val beforeV6=a.ipv6Count.get()

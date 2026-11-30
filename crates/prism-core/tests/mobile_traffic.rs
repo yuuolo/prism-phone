@@ -47,6 +47,7 @@ async fn completed_tcp_and_udp_remain_attributed_after_reload() {
         Some(address.ip()),
     );
     let dialed = t.dial(&mut meta).await.unwrap();
+    meta.app=Some(Arc::new(prism_core::app_owner::AppOwner{uid:12345,packages:vec!["shared.b".into(),"shared.a".into()]}));
     let (mut client, inside) = tokio::io::duplex(1024);
     client.shutdown().await.unwrap();
     let tunnel = t.clone();
@@ -108,6 +109,13 @@ async fn completed_tcp_and_udp_remain_attributed_after_reload() {
     assert_eq!(counts.download.load(Ordering::Relaxed), 8);
     assert_eq!(t.stats.upload.load(Ordering::Relaxed), 8);
     assert_eq!(t.stats.download.load(Ordering::Relaxed), 8);
+    let apps=t.stats.app_traffic.lock().unwrap();
+    let known=apps.get(&(Some(12345),vec!["shared.a".into(),"shared.b".into()])).unwrap();
+    assert_eq!(known.upload.load(Ordering::Relaxed),5);
+    assert_eq!(known.download.load(Ordering::Relaxed),5);
+    let unknown=apps.get(&(None,vec![])).unwrap();
+    assert_eq!(unknown.upload.load(Ordering::Relaxed),3);
+    assert_eq!(unknown.download.load(Ordering::Relaxed),3);
     hub.core().shutdown.cancel();
     std::fs::remove_dir_all(home).unwrap();
 }

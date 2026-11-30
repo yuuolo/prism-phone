@@ -21,6 +21,8 @@ pub struct Request {
     pub name: String,
     pub kind: String,
     pub interval: u64,
+    pub proxy: String,
+    pub headers: BTreeMap<String, Vec<String>>,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Plan {
@@ -53,14 +55,11 @@ fn requests(root: &Value) -> Result<Vec<Request>> {
                 matches!(ty, "inline" | "http" | "file"),
                 "provider 类型不受支持"
             );
-            ensure!(
-                spec.get("proxy").is_none()||spec.get("proxy").and_then(Value::as_str)==Some("DIRECT"),
-                "provider 指定下载代理尚未接入，不能静默改走其它路径"
-            );
-            ensure!(
-                spec.get("header").is_none() && spec.get("headers").is_none(),
-                "provider 自定义请求头尚未接入"
-            );
+            let proxy=spec.get("proxy").map(|v|v.as_str().filter(|s|!s.is_empty()&&s.len()<=255)
+                .ok_or_else(||anyhow::anyhow!("provider proxy 无效"))).transpose()?.unwrap_or("DIRECT").to_owned();
+            ensure!(spec.get("headers").is_none(),"请使用 Clash provider 的 header 字段");
+            let headers=provider_headers(spec.get("header"))?;
+            ensure!(ty=="http"||(headers.is_empty()&&proxy=="DIRECT"),"仅 HTTP provider 可指定下载代理和请求头");
             if ty == "inline" {
                 continue;
             }
@@ -91,6 +90,8 @@ fn requests(root: &Value) -> Result<Vec<Request>> {
                 name: name.clone(),
                 kind: ty.into(),
                 interval: spec.get("interval").and_then(Value::as_u64).unwrap_or(0),
+                proxy,
+                headers,
             });
         }
     }
@@ -190,7 +191,7 @@ pub fn resolve(mut root: Value, contents: &BTreeMap<String, String>) -> Result<V
             let obj = spec.as_object_mut().unwrap();
             obj.insert("type".into(), "inline".into());
             obj.insert("payload".into(), payload);
-            for key in ["url", "path", "interval"] {
+            for key in ["url", "path", "interval", "proxy", "header"] {
                 obj.remove(key);
             }
         }
@@ -207,6 +208,29 @@ pub fn resolve(mut root: Value, contents: &BTreeMap<String, String>) -> Result<V
     );
     validate_structure(&root)?;
     Ok(root)
+}
+
+/// Validate once before any network activity; never echo credential values.
+pub fn provider_headers(value:Option<&Value>)->Result<BTreeMap<String,Vec<String>>> {
+    let Some(value)=value else{return Ok(BTreeMap::new())};
+    let obj=value.as_object().ok_or_else(||anyhow::anyhow!("provider header 须为对象"))?;
+    ensure!(obj.len()<=32,"provider 请求头过多");
+    let mut out=BTreeMap::new();let mut total=0;
+    for (key,value) in obj {
+        ensure!(!key.is_empty()&&key.len()<=128&&key.bytes().all(|c|c.is_ascii_alphanumeric()||b"!#$%&'*+-.^_`|~".contains(&c)),"provider 请求头名称无效");
+        let lower=key.to_ascii_lowercase();
+        ensure!(!matches!(lower.as_str(),"host"|"connection"|"content-length"|"transfer-encoding"|"accept-encoding"|"proxy-authorization"|"proxy-connection"|"te"|"trailer"|"upgrade"),"此 provider 请求头由下载器管理");
+        let values=value.as_array().ok_or_else(||anyhow::anyhow!("provider header 值须为字符串数组"))?;
+        ensure!(!values.is_empty()&&values.len()<=8,"provider 请求头值数量无效");
+        let mut list=Vec::new();
+        for v in values {
+            let v=v.as_str().ok_or_else(||anyhow::anyhow!("provider 请求头值须为字符串"))?;
+            ensure!(v.len()<=4096&&v.bytes().all(|b|b==b'\t'||(32..=126).contains(&b)),"provider 请求头值包含无效字符");
+            total+=key.len()+v.len();ensure!(total<=16384,"provider 请求头总长度过大");list.push(v.to_owned());
+        }
+        ensure!(out.insert(lower,list).is_none(),"provider 请求头重复");
+    }
+    Ok(out)
 }
 
 fn filters(

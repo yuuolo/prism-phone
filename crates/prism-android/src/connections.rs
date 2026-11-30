@@ -26,6 +26,8 @@ pub struct Row {
     pub upload: u64,
     pub download: u64,
     pub started_at: i64,
+    pub uid: Option<u32>,
+    pub packages: Vec<String>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,7 +75,9 @@ impl Query {
                     || r.chains
                         .iter()
                         .chain(&r.chain_ids)
-                        .any(|s| s.to_lowercase().contains(&search)))
+                        .any(|s| s.to_lowercase().contains(&search))
+                    || r.packages.iter().any(|s|s.to_lowercase().contains(&search))
+                    || r.uid.is_some_and(|uid|uid.to_string()==search))
         });
         rows.sort_by(|a, b| {
             match self.sort.as_str() {
@@ -130,6 +134,8 @@ impl Query {
                 upload: c.upload.load(Ordering::Relaxed),
                 download: c.download.load(Ordering::Relaxed),
                 started_at: c.start.timestamp_millis(),
+                uid:c.meta.app.as_ref().map(|a|a.uid),
+                packages:c.meta.app.as_ref().map(|a|a.packages.clone()).unwrap_or_default(),
             })
             .collect();
         self.page(rows, session_id)
@@ -156,6 +162,8 @@ mod tests {
             upload: i as u64,
             download: i as u64,
             started_at: i as i64,
+            uid:Some(10001),
+            packages:vec!["test.app".into()],
         }
     }
     #[test]
@@ -176,6 +184,10 @@ mod tests {
         );
         let q = Query::parse(r#"{"search":"手机节点"}"#).unwrap();
         assert_eq!(q.page((0..12).map(row).collect(), "s".into()).matched, 8);
+        for search in ["TEST.APP","10001"] {
+            let q=Query::parse(&serde_json::json!({"search":search}).to_string()).unwrap();
+            assert_eq!(q.page(vec![row(1)],"s".into()).matched,1);
+        }
     }
     #[test]
     fn display_labels_remain_searchable_without_changing_real_route_classification() {

@@ -1,5 +1,7 @@
 # Android 完整配置工作进度
 
+当前新增工作为 Beta.11 候选 code 19：内联 sing-box 规则集、provider 请求头/指定代理下载、应用流量与连接路径图。范围和当前验收状态见[配置与可视化扩展](android-config-extensions.md)。公开版本仍为 Beta.10；下文保留历史阶段记录，不能将早期“未完成/未发布”当作最新状态。
+
 2026-11-26 按用户要求暂停新增高级协议接入，先处理完整配置与 JavaScript 覆写、高级分流、运行中修改、代理组扩展、DNS。iOS 和 HarmonyOS NEXT 继续暂停。
 
 当前工作分支 `codex/android-full-config` 从已验收的 gRPC code 14 源码 `d5388b3` 建立。Reality/Vision 的未验收代码独立保留在 `codex/android-vmess-candidate` 的 `5884d56`，不随此分支开放。当前私有开发版本使用 versionCode 16；包名、原签名密钥、加密配置及原更新通道保留，未发布新版本。

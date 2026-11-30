@@ -70,12 +70,32 @@ class FullConfigStore(context:Context) {
         synchronized(lock){val state=read(fallback);check(state.optString("revision","initial")==expected){"配置已变化，请重新打开"}
             state.put("draft",JSONObject(next.toString())).put("revision",UUID.randomUUID().toString());commit(state)}
     }
-    private fun download(address:String,deadline:Long):ByteArray {
+    private fun download(request:JSONObject,deadline:Long):ByteArray {
+        val address=request.getString("url")
+        val proxy=request.optString("proxy","DIRECT")
+        val headers=request.optJSONObject("headers") ?: JSONObject()
+        val live=if(proxy!="DIRECT")JSONObject(CoreBridge.runtimeControl("{\"action\":\"groups\"}")).also{require(!it.has("error")){"指定代理下载须先连接已有配置"}}else null
         var url=URL(address)
+        val origin=url
         repeat(5){
             require(url.protocol=="https"&&url.userInfo==null&&url.ref==null){"provider 地址或重定向不受支持"}
             if(LocalNetworkAccess.needsPermission(app,url.host))require(LocalNetworkAccess.granted(app)){"请先允许局域网访问，再更新此 provider"}
             val remaining=(deadline-android.os.SystemClock.elapsedRealtime()).coerceAtMost(15000).toInt();check(remaining>0){"provider 更新超时"}
+            require(headers.length()==0 || ProviderRequestPolicy.sameOrigin(origin,url)){"带自定义请求头的 provider 不允许跨来源重定向"}
+            if(live!=null){
+                val response=JSONObject(CoreBridge.providerDownload(JSONObject().put("url",url.toString()).put("proxy",proxy).put("header",headers)
+                    .put("sessionId",live.getString("sessionId")).put("revision",live.getString("revision")).put("timeoutMs",remaining).toString()))
+                require(!response.has("error")){response.optString("error")}
+                val code=response.getInt("status")
+                if(code in listOf(301,302,303,307,308)){
+                    require(!response.isNull("location")){"provider 重定向缺少地址"};url=URL(url,response.getString("location"))
+                }else{
+                    require(code==200){"provider 请求未成功，原配置保留"}
+                    val bytes=Base64.decode(response.getString("body"),Base64.NO_WRAP)
+                    require(bytes.isNotEmpty()&&bytes.size<=4*1024*1024){"provider 内容为空或过大"};return bytes
+                }
+                return@repeat
+            }
             val manager=app.getSystemService(android.net.ConnectivityManager::class.java)
             val active=manager.activeNetwork;val activeCaps=active?.let{manager.getNetworkCapabilities(it)}
             val physical=if(active!=null&&activeCaps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)==false)active else manager.allNetworks
@@ -88,6 +108,9 @@ class FullConfigStore(context:Context) {
             val c=physical.openConnection(url) as HttpsURLConnection
             c.connectTimeout=remaining;c.readTimeout=remaining;c.instanceFollowRedirects=false;c.useCaches=false
             c.setRequestProperty("User-Agent","Prism-Android/${BuildConfig.VERSION_NAME}");c.setRequestProperty("Accept-Encoding","identity")
+            headers.keys().forEach{key->val values=headers.getJSONArray(key);for(i in 0 until values.length()){
+                if(i==0)c.setRequestProperty(key,values.getString(i))else c.addRequestProperty(key,values.getString(i))
+            }}
             try {
                 val code=c.responseCode
                 if(code in listOf(301,302,303,307,308)){url=URL(url,c.getHeaderField("Location") ?: error("provider 重定向缺少地址"))}
@@ -113,7 +136,7 @@ class FullConfigStore(context:Context) {
             if(useCache||r.optString("kind")=="file"){val content=imports.optString(key).ifEmpty{previous.optString(key)};require(content.isNotEmpty()){"缺少匹配的 provider 缓存，请先更新或导入"};cache.put(key,content)}
             else {
                 require(r.optString("kind")=="http"){"文件 provider 请先导入内容，不能自动读取配置内路径"}
-                val bytes=try{download(r.getString("url"),deadline)}catch(_:Exception){throw IllegalStateException("provider 更新失败，原配置保留；请检查网络、证书和文件大小")}
+                val bytes=try{download(r,deadline)}catch(_:Exception){throw IllegalStateException("provider 更新失败，原配置保留；请检查下载代理、请求头、重定向、证书和文件大小。指定代理须先连接已有配置，不会回退直连")}
                 total+=bytes.size;require(total<=16*1024*1024){"provider 总大小超过 16 MiB"};cache.put(key,Base64.encodeToString(bytes,Base64.NO_WRAP))
             }
         }

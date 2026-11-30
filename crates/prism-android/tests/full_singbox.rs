@@ -143,3 +143,24 @@ fn overlapping_dns_policies_are_rejected_instead_of_reordered() {
     r["dns"] = json!({"servers":[{"tag":"one","address":"https://1.1.1.1/dns-query","detour":"edge"},{"tag":"two","address":"https://8.8.8.8/dns-query","detour":"choice"}],"final":"one","strategy":"ipv4_only","rules":[{"domain_suffix":"example.test","server":"one"},{"domain":"a.example.test","server":"two"}]});
     assert!(doc(r, "").preview().is_err());
 }
+
+#[test]
+fn inline_rule_sets_preserve_single_rule_merge_and_multiple_rule_conjunction() {
+    let mut r=base();
+    r["route"]["rule_set"]=json!([
+        {"type":"inline","tag":"single","rules":[{"domain":"inner.test","port":443}]},
+        {"type":"inline","tag":"multi","rules":[{"domain":"one.test"},{"domain":"two.test"}]}
+    ]);
+    r["route"]["rules"]=json!([
+        {"domain":"outer.test","rule_set":"single","port":80,"outbound":"blocked"},
+        {"rule_set":"multi","port":8080,"outbound":"blocked"}
+    ]);
+    let p=doc(r.clone(),"").preview().unwrap().profile;
+    for(host,port,want)in[("inner.test",80,"REJECT"),("outer.test",443,"REJECT"),("other.test",443,"choice"),("one.test",8080,"REJECT"),("two.test",80,"choice")]{assert_eq!(target(&p,host,port,None),want);}
+    r["route"]["rules"]=json!([{"rule_set":["single","multi"],"invert":true,"outbound":"blocked"}]);
+    let p=doc(r.clone(),"").preview().unwrap().profile;
+    assert_eq!(target(&p,"one.test",80,None),"choice");
+    assert_eq!(target(&p,"other.test",80,None),"REJECT");
+    r["route"]["rule_set"][0]["rules"][0]["action"]=json!("reject");
+    assert!(doc(r,"").preview().is_err());
+}

@@ -11,6 +11,9 @@ pub struct AppOwner {
 }
 pub type Lookup = Arc<dyn Fn(Network, SocketAddr, SocketAddr) -> Option<AppOwner> + Send + Sync>;
 static LOOKUP: OnceLock<RwLock<Option<Lookup>>> = OnceLock::new();
+pub fn enabled() -> bool {
+    LOOKUP.get().is_some_and(|v| v.read().unwrap_or_else(|p| p.into_inner()).is_some())
+}
 pub fn install(callback: Option<Lookup>) {
     *LOOKUP
         .get_or_init(Default::default)

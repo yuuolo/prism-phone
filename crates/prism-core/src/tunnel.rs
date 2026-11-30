@@ -56,9 +56,11 @@ impl Metadata {
     pub async fn lookup_app(&mut self) {
         if self.app_checked || self.inbound!="Tun" {return}
         self.app_checked=true;
+        static SLOTS: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
+        let Ok(permit)=SLOTS.get_or_init(||Arc::new(tokio::sync::Semaphore::new(16))).clone().try_acquire_owned() else{return};
         let Some(ip)=self.dst.ip().or(self.dst_ip) else{return};
         let (network,local,remote)=(self.network,self.src,std::net::SocketAddr::new(ip,self.dst.port()));
-        self.app=tokio::time::timeout(Duration::from_secs(1),tokio::task::spawn_blocking(move||crate::app_owner::find(network,local,remote))).await.ok().and_then(Result::ok).flatten();
+        self.app=tokio::time::timeout(Duration::from_secs(1),tokio::task::spawn_blocking(move||{let _permit=permit;crate::app_owner::find(network,local,remote)})).await.ok().and_then(Result::ok).flatten();
     }
 
     /// Finds the owning process once (blocking table lookup off the runtime).
@@ -111,6 +113,7 @@ pub struct Conn {
     pub upload: AtomicU64,
     pub download: AtomicU64,
     pub traffic: Arc<Traffic>,
+    pub app_traffic: Arc<Traffic>,
     cancel: CancellationToken,
 }
 
@@ -130,6 +133,8 @@ pub struct Stats {
     pub download: AtomicU64,
     pub conns: Mutex<HashMap<String, Arc<Conn>>>,
     pub traffic: Mutex<BTreeMap<(String, String), Arc<Traffic>>>,
+    /// UID counts include completed flows; shared UIDs are never split per package.
+    pub app_traffic: Mutex<BTreeMap<(Option<u32>,Vec<String>), Arc<Traffic>>>,
 }
 
 /// Managed mobile listeners can abort client tasks; always remove their row.
@@ -215,7 +220,7 @@ impl Tunnel {
 
     /// Picks the outbound name for a connection: (target, rule, payload).
     async fn target(&self, meta: &mut Metadata) -> (String, String, String) {
-        if self.router.needs_apps() {meta.lookup_app().await;}
+        if self.router.needs_apps() || crate::app_owner::enabled() {meta.lookup_app().await;}
         self.restore_fake_ip(meta);
         if self.tailscale_bypass && (meta.dst.ip().is_some_and(crate::net::is_tailnet_ip) || meta.dst_ip.is_some_and(crate::net::is_tailnet_ip)
             || meta.dst.domain().is_some_and(|d| d.ends_with(".ts.net"))) {
@@ -271,6 +276,13 @@ impl Tunnel {
     fn register(&self, meta: Metadata, chains: Vec<String>, rule: String, rule_payload: String) -> Arc<Conn> {
         let key = (chains.first().cloned().unwrap_or_else(|| "UNKNOWN".into()), rule.clone());
         let traffic = self.stats.traffic.lock().unwrap().entry(key).or_default().clone();
+        let app_traffic = {
+            let mut buckets = self.stats.app_traffic.lock().unwrap();
+            let mut packages=meta.app.as_ref().map(|a|a.packages.clone()).unwrap_or_default();packages.sort();packages.dedup();
+            let mut identity = (meta.app.as_ref().map(|a| a.uid),packages);
+            if buckets.len() >= 4096 && !buckets.contains_key(&identity) { identity = (None,vec![]); }
+            buckets.entry(identity).or_default().clone()
+        };
         let conn = Arc::new(Conn {
             id: uuid::Uuid::new_v4().to_string(),
             meta,
@@ -281,6 +293,7 @@ impl Tunnel {
             upload: AtomicU64::new(0),
             download: AtomicU64::new(0),
             traffic,
+            app_traffic,
             cancel: CancellationToken::new(),
         });
         self.stats.conns.lock().unwrap().insert(conn.id.clone(), conn.clone());
@@ -332,10 +345,11 @@ impl Tunnel {
                 conn.upload.fetch_add(initial.len() as u64, Ordering::Relaxed);
                 stats.upload.fetch_add(initial.len() as u64, Ordering::Relaxed);
                 conn.traffic.upload.fetch_add(initial.len() as u64, Ordering::Relaxed);
+                conn.app_traffic.upload.fetch_add(initial.len() as u64, Ordering::Relaxed);
             }
             tokio::try_join!(
-                copy_count(cr, rw, &conn.upload, &stats.upload, &conn.traffic.upload),
-                copy_count(rr, cw, &conn.download, &stats.download, &conn.traffic.download),
+                copy_count(cr, rw, &conn.upload, &stats.upload, &conn.traffic.upload, &conn.app_traffic.upload),
+                copy_count(rr, cw, &conn.download, &stats.download, &conn.traffic.download, &conn.app_traffic.download),
             )
         };
         tokio::select! {
@@ -349,7 +363,7 @@ impl Tunnel {
     }
 }
 
-async fn copy_count<R, W>(mut r: R, mut w: W, conn: &AtomicU64, total: &AtomicU64, traffic: &AtomicU64) -> io::Result<()>
+async fn copy_count<R, W>(mut r: R, mut w: W, conn: &AtomicU64, total: &AtomicU64, traffic: &AtomicU64, app: &AtomicU64) -> io::Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -366,6 +380,7 @@ where
         conn.fetch_add(n as u64, Ordering::Relaxed);
         total.fetch_add(n as u64, Ordering::Relaxed);
         traffic.fetch_add(n as u64, Ordering::Relaxed);
+        app.fetch_add(n as u64, Ordering::Relaxed);
     }
 }
 
@@ -452,6 +467,7 @@ impl UdpNat {
                         conn.upload.fetch_add(p.len() as u64, Ordering::Relaxed);
                         stats.upload.fetch_add(p.len() as u64, Ordering::Relaxed);
                         conn.traffic.upload.fetch_add(p.len() as u64, Ordering::Relaxed);
+                        conn.app_traffic.upload.fetch_add(p.len() as u64, Ordering::Relaxed);
                         if out.send(p).await.is_err() { break; }
                     }
                     None => break,
@@ -461,6 +477,7 @@ impl UdpNat {
                         conn.download.fetch_add(p.len() as u64, Ordering::Relaxed);
                         stats.download.fetch_add(p.len() as u64, Ordering::Relaxed);
                         conn.traffic.download.fetch_add(p.len() as u64, Ordering::Relaxed);
+                        conn.app_traffic.download.fetch_add(p.len() as u64, Ordering::Relaxed);
                         if self.reply.send(UdpPacket { src, dst: dst.clone(), data: p }).await.is_err() { break; }
                     }
                     None => break,

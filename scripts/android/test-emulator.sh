@@ -6,7 +6,7 @@ if [ "$sdk" -ge 37 ]; then
   adb shell getconf PAGE_SIZE | tr -d '\r' > emulator-results/page-size.txt
   grep -Fxq '16384' emulator-results/page-size.txt
 fi
-python3 -u scripts/android/doh-fixture.py --acceptance-domains > emulator-results/doh-fixture.txt 2>&1 &
+python3 -u scripts/android/doh-fixture.py --acceptance-domains --provider-fixture > emulator-results/doh-fixture.txt 2>&1 &
 doh_pid=$!
 python3 -u scripts/android/doh-fixture.py --chain-first > emulator-results/doh-chain-first.txt 2>&1 &
 chain_pid=$!

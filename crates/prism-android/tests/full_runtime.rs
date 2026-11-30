@@ -16,6 +16,26 @@ use tokio::{
 fn root() -> Value {
     json!({"proxies":[{"name":"a","type":"socks5","server":"127.0.0.1","port":9}],"proxy-groups":[{"name":"choice","type":"select","proxies":["a"]}],"rules":["MATCH,choice"]})
 }
+
+#[test]
+fn provider_headers_and_proxy_are_fingerprinted_validated_and_removed_from_snapshot() {
+    let mut r=root();
+    r["rule-providers"]=json!({"ads":{"type":"http","behavior":"domain","url":"https://example.test/rules","proxy":"choice","header":{"Authorization":["Bearer test-only"],"User-Agent":["Prism-test"]}}});
+    let document=Document{version:1,name:"headers".into(),source:r.to_string(),script:String::new()};
+    let plan=full::plan(&document).unwrap();let req=&plan.requests[0];
+    assert_eq!(req.proxy,"choice");assert_eq!(req.headers["authorization"],["Bearer test-only"]);
+    let contents=BTreeMap::from([(req.key.clone(),STANDARD.encode(b"payload: ['+.ads.test']"))]);
+    let resolved=full::resolve(plan.document,&contents).unwrap();
+    assert!(resolved["rule-providers"]["ads"].get("header").is_none());
+    assert!(resolved["rule-providers"]["ads"].get("proxy").is_none());
+    r["rule-providers"]["ads"]["header"]["Authorization"]=json!(["Bearer changed"]);
+    let other=Document{source:r.to_string(),..document};
+    let plan=full::plan(&other).unwrap();assert_ne!(plan.requests[0].key,req.key);
+    assert!(full::resolve(plan.document,&contents).is_err());
+    for header in [json!({"Host":["evil.test"]}),json!({"X-Test":["ok\r\nInjected: true"]}),json!({"Authorization":"not-an-array"}),json!({"A":["a"],"a":["b"]})]{
+        assert!(full::provider_headers(Some(&header)).is_err());
+    }
+}
 #[test]
 fn invalid_modes_and_implicit_group_cycles_are_rejected() {
     for mode in [json!("unknown"), json!("RULE"), json!(null), json!(42)] {

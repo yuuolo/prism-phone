@@ -1,5 +1,7 @@
 # Android 高级能力扩展（当前 Beta.10）
 
+Beta.11 工作区正在补充配置兼容、Providers 和应用统计/可视化，详见[本轮扩展](android-config-extensions.md)；以下交付表仍按已公开的 Beta.10 计。
+
 2026-11-26 用户调整优先级：高级协议接入暂停，先完成完整配置与 JavaScript 脚本、高级分流、运行中修改、多代理组和 DNS。当前进度见 [完整配置工作记录](android-full-config.md)。
 
 当前公开安装包为 [Beta.10](releases/android-0.2.0-beta.10.md)，增加完整配置、providers、真实覆写脚本、应用规则、运行中修改和多组/DNS 扩展。新增目标仍未全部完成，暂不支持的配置语义明确拒绝。包名、原签名、更新通道和加密配置继续兼容；新增高级协议、iOS 与 HarmonyOS NEXT 继续暂停。以下表格为当前交付状态，后文保留带日期的历史开发记录。

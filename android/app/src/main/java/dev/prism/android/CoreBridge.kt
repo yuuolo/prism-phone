@@ -7,6 +7,7 @@ object CoreBridge {
     @JvmStatic external fun documentControl(raw: String): String
     @JvmStatic external fun runtimeControl(raw: String): String
     @JvmStatic external fun testGroup(raw: String): String
+    @JvmStatic external fun providerDownload(raw: String): String
     @JvmStatic external fun validateSession(session: String): String
     @JvmStatic external fun routing(request: String): String
     @JvmStatic external fun geodata(request: String): String

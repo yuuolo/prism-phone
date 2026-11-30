@@ -47,6 +47,10 @@ fn atom(kind: &str, payload: &str) -> Result<String> {
 }
 fn combine(op: &str, terms: Vec<String>) -> Result<String> {
     ensure!(!terms.is_empty(), "sing-box 空条件不能静默变成全匹配");
+    ensure!(
+        terms.iter().map(|t| t.len() + 3).sum::<usize>() <= crate::script::MAX_CONFIG - 16,
+        "展开后的规则过大"
+    );
     if terms.len() == 1 && op != "NOT" {
         return Ok(terms.into_iter().next().unwrap());
     }
@@ -59,8 +63,79 @@ fn combine(op: &str, terms: Vec<String>) -> Result<String> {
             .join(",")
     ))
 }
-fn condition(v: &Value, depth: usize) -> Result<String> {
+fn condition(v: &Value, depth: usize, sets: &HashMap<String, Vec<Value>>) -> Result<String> {
     ensure!(depth <= 12, "sing-box 逻辑规则嵌套过深");
+    if let Some(refs) = v.get("rule_set") {
+        ensure!(
+            v.get("type").is_none() || v["type"] == "default",
+            "逻辑规则不能直接带 rule_set"
+        );
+        let refs = strings(refs)?;
+        ensure!(
+            !refs.is_empty() && refs.len() <= 32,
+            "rule_set 引用数量无效"
+        );
+        let mut outer = v.clone();
+        let obj = outer
+            .as_object_mut()
+            .ok_or_else(|| anyhow::anyhow!("规则格式无效"))?;
+        obj.remove("rule_set");
+        let invert = obj.remove("invert").unwrap_or(Value::Bool(false));
+        ensure!(invert.is_boolean(), "invert 须为布尔值");
+        let mut alternatives = Vec::new();
+        for name in refs {
+            let rules = sets
+                .get(&name)
+                .ok_or_else(|| anyhow::anyhow!("rule_set 引用不存在"))?;
+            let single = rules.len() == 1
+                && rules[0].get("type").is_none_or(|v| v == "default")
+                && rules[0].get("invert").is_none_or(|v| v == false);
+            if single {
+                let mut merged = outer.clone();
+                for (key, value) in rules[0].as_object().unwrap() {
+                    if key == "type" || key == "invert" {
+                        continue;
+                    }
+                    if let Some(old) = merged.get(key).cloned() {
+                        let mut a = old.as_array().cloned().unwrap_or_else(|| vec![old]);
+                        a.extend(
+                            value
+                                .as_array()
+                                .cloned()
+                                .unwrap_or_else(|| vec![value.clone()]),
+                        );
+                        merged[key] = Value::Array(a);
+                    } else {
+                        merged[key] = value.clone();
+                    }
+                }
+                alternatives.push(condition(&merged, depth + 1, sets)?);
+            } else {
+                let mut terms = vec![combine(
+                    "OR",
+                    rules
+                        .iter()
+                        .map(|r| condition(r, depth + 1, sets))
+                        .collect::<Result<Vec<_>>>()?,
+                )?];
+                if outer
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "type" | "action" | "outbound"))
+                {
+                    terms.push(condition(&outer, depth + 1, sets)?);
+                }
+                alternatives.push(combine("AND", terms)?);
+            }
+        }
+        let expression = combine("OR", alternatives)?;
+        return if invert == true {
+            combine("NOT", vec![expression])
+        } else {
+            Ok(expression)
+        };
+    }
     let logical = v.get("type").and_then(Value::as_str) == Some("logical");
     let mut terms = Vec::new();
     if logical {
@@ -83,7 +158,7 @@ fn condition(v: &Value, depth: usize) -> Result<String> {
                 child.get("action").is_none() && child.get("outbound").is_none(),
                 "逻辑子条件不能带路由动作"
             );
-            terms.push(condition(child, depth + 1)?);
+            terms.push(condition(child, depth + 1, sets)?);
         }
         terms = vec![combine(op, terms)?];
     } else {
@@ -434,8 +509,40 @@ pub fn convert(root: Value) -> Result<Value> {
     let route = root
         .get("route")
         .ok_or_else(|| anyhow::anyhow!("sing-box 需要显式 route.final"))?;
-    fields(route, &["rules", "final"])?;
+    fields(route, &["rules", "final", "rule_set"])?;
+    let mut sets = HashMap::new();
+    if let Some(items) = route.get("rule_set") {
+        let items = items
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("rule_set 须为数组"))?;
+        ensure!(items.len() <= 32, "规则集过多");
+        for item in items {
+            fields(item, &["type", "tag", "rules"])?;
+            ensure!(
+                item.get("type").is_none_or(|v| v == "inline"),
+                "当前 sing-box 规则集仅支持 inline；外部文件请转为 Clash provider 显式导入"
+            );
+            let tag = text(item, "tag")?;
+            let rules = item
+                .get("rules")
+                .and_then(Value::as_array)
+                .ok_or_else(|| anyhow::anyhow!("规则集缺少 rules"))?;
+            ensure!(!rules.is_empty() && rules.len() <= 4096, "规则集为空或过大");
+            for rule in rules {
+                ensure!(
+                    rule.get("action").is_none() && rule.get("outbound").is_none(),
+                    "规则集不能包含路由动作"
+                );
+                condition(rule, 0, &HashMap::new())?;
+            }
+            ensure!(
+                sets.insert(tag.to_owned(), rules.clone()).is_none(),
+                "规则集 tag 重复"
+            );
+        }
+    }
     let mut rules = Vec::new();
+    let mut rule_bytes = 0usize;
     if let Some(rr) = route.get("rules") {
         let rr = rr
             .as_array()
@@ -451,7 +558,13 @@ pub fn convert(root: Value) -> Result<Value> {
                 _ => anyhow::bail!("此 sing-box 路由动作尚未支持"),
             };
             atom("TARGET", &target)?;
-            rules.push(format!("{},{target}", condition(rule, 0)?));
+            let expression = format!("{},{target}", condition(rule, 0, &sets)?);
+            rule_bytes += expression.len();
+            ensure!(
+                rule_bytes <= crate::script::MAX_CONFIG,
+                "展开后的路由规则过大"
+            );
+            rules.push(expression);
         }
     }
     let final_target = fix(text(route, "final")?);

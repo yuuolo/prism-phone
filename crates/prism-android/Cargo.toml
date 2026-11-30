@@ -25,6 +25,7 @@ ipnet = "2"
 sha2 = "0.10"
 url = "2"
 regex = "1"
+base64 = "0.22"
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
 rquickjs = { version = "=0.14.0", default-features = false, features = ["std"] }

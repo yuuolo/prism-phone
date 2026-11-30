@@ -58,6 +58,32 @@ struct LiveConfiguration {
     geo_used: bool,
 }
 #[no_mangle]
+pub extern "system" fn Java_dev_prism_android_CoreBridge_providerDownload(mut env:JNIEnv,_:JClass,raw:JString)->jstring {
+    ffi(&mut env,|env| {
+        let result=(||->anyhow::Result<Value>{
+            let raw=input(env,&raw).map_err(|_|anyhow::anyhow!("provider 请求无效"))?;
+            anyhow::ensure!(raw.len()<=32768,"provider 请求过大");
+            let request:Value=serde_json::from_str(&raw)?;
+            let (core,handle,cancel,session,revision)={
+                let slot=ENGINE.lock().unwrap_or_else(|p|p.into_inner());
+                let r=slot.as_ref().filter(|r|r.alive.load(Ordering::Acquire)).ok_or_else(||anyhow::anyhow!("指定代理下载须先连接已有配置"))?;
+                anyhow::ensure!(request["sessionId"].as_str()==Some(r.session_id.to_string().as_str())&&request["revision"].as_str()==Some(r.revision.load(Ordering::Acquire).to_string().as_str()),"下载会话或配置已变化");
+                (r.hub.core(),r.handle.clone(),r.cancel.clone(),r.session_id,r.revision.load(Ordering::Acquire))
+            };
+            let timeout=request["timeoutMs"].as_u64().filter(|n|*n>0&&*n<=15000).ok_or_else(||anyhow::anyhow!("下载时限无效"))?;
+            let response=handle.block_on(async {tokio::select!{
+                _=cancel.cancelled()=>Err(anyhow::anyhow!("下载已取消")),
+                value=tokio::time::timeout(Duration::from_millis(timeout),crate::provider_download::hop(core.tunnel.reg.clone(),&request))=>value.map_err(|_|anyhow::anyhow!("provider 下载超时"))?
+            }})?;
+            let slot=ENGINE.lock().unwrap_or_else(|p|p.into_inner());
+            anyhow::ensure!(slot.as_ref().is_some_and(|r|r.session_id==session&&r.alive.load(Ordering::Acquire)&&r.revision.load(Ordering::Acquire)==revision),"下载会话或配置已变化");
+            Ok(response)
+        })();
+        // Underlying HTTP/TLS errors can contain private URLs; do not expose them.
+        result.unwrap_or_else(|_|json!({"error":"指定代理下载失败；请确认已连接、代理名称、出口、证书及网络；未回退直连"}))
+    })
+}
+#[no_mangle]
 pub extern "system" fn Java_dev_prism_android_CoreBridge_testGroup(
     mut env: JNIEnv,
     _: JClass,
@@ -749,7 +775,9 @@ fn traffic_snapshot(hub: &Hub, node_id: &str, session_id: u64) -> Value {
         "node":if node == "手机节点" {node_id.to_owned()} else if let Some(id)=node.strip_prefix("候选.").or_else(||node.strip_prefix("链节点.")) {id.to_owned()} else {node}, "policy":policy,
         "upload":counts.upload.load(Ordering::Relaxed), "download":counts.download.load(Ordering::Relaxed)
     })).collect();
-    json!({"sessionId":session_id.to_string(),"buckets":buckets})
+    let apps:Vec<_>=stats.app_traffic.lock().unwrap_or_else(|p|p.into_inner()).iter()
+        .map(|((uid,packages),counts)|json!({"uid":uid,"packages":packages,"upload":counts.upload.load(Ordering::Relaxed),"download":counts.download.load(Ordering::Relaxed)})).collect();
+    json!({"sessionId":session_id.to_string(),"buckets":buckets,"apps":apps})
 }
 #[no_mangle]
 pub extern "system" fn Java_dev_prism_android_CoreBridge_traffic(
