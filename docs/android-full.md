@@ -1,10 +1,10 @@
 # Android 完整版范围与验收
 
-本文保留原规划 11 项的验收清单；新增七项高级目标见[高级能力路线](android-advanced.md)，尚未全部完成。已发布的 `0.2.0-beta.9` 包含下列原功能范围及前三批高级扩展（候选策略、应用 VPN 名单、节点质量曲线、加密 DNS），属于 Beta 验证版；功能已实现与软件回归通过不代表稳定版的真机验收已经完成。
+本文保留原规划 11 项的验收清单；新增七项高级目标见[高级能力路线](android-advanced.md)，尚未全部完成。已发布的 `0.2.0-beta.10` 在原有功能上增加完整配置、脚本、providers、应用规则与热重载等阶段交付，见[发布说明](releases/android-0.2.0-beta.10.md)。功能已实现与软件回归通过不代表稳定版真机验收已经完成。
 
 Beta.4 已交付的首次数据准备、默认开关、URL Test、三模式路由、PC 规则兼容与就绪修复见[启动默认策略与路由](android-next-defaults.md)。
 
-开发分支的 code 12 基础 VMess AEAD TCP 候选、网络通知与前台服务重试修复已通过完整 CI 和原签名 Beta.9 覆盖升级，尚未发布。具体证据及外层 TLS、其它协议/传输和真机缺口见 [VMess 候选验收](android-vmess.md#code-12-完整软件验收回执未发布)；新增高级目标仍未全部完成。
+Beta.10 纳入此前独立验收的 VMess AEAD TCP/WS/gRPC；新增 Reality/Vision、Hysteria2、TUIC、WireGuard 等协议接入继续暂停。VMess 历史阶段回执见[专项记录](android-vmess.md)，本次交付与兼容范围见[完整配置验收记录](android-full-config.md)。
 
 | 功能 | 当前状态 | 完整版验收目标 |
 | --- | --- | --- |

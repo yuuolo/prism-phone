@@ -80,3 +80,19 @@ providers 固定 HTTPS 来源为已经提交并固定 SHA 的公开规则样例�
 最终页面补正：新增控制项后，校验结果位于当前视口之外；开始处理和完成时主动滚动到结果。保留 `artifacts/full-singbox-api37-final.log` 中页面反馈断言失败及 XML，不放宽结果断言。完成构建后重新安装，API 37 全部 6 项编辑测试通过（`artifacts/full-config-result-api37-final.log`，8.424 秒）；API 26 最终组合的 11 项完整配置/DNS/编辑测试全部通过（`artifacts/full-config-api26-final.log`，11.445 秒）。最终双架构 JNI、Debug/Release、JVM 和双 Lint 均通过。页面补正后的本地未签名 APK 为 28,414,845 字节，SHA-256 `6c0b149ef8c9b88c52548357f196d4bf7bba382439230c931339c9f43fde3676`，16 KiB zipalign 通过；仅为本地开发产物，未发布。
 
 本机曾尝试为专用模拟器提供循环转发到正常校验公共 DoH 的 loopback DNS 环境夹具；未收到模拟器查询，providers 仍报 UnknownHostException，未改变产品下载器或合成 DNS 成功。夹具已停止。providers 在线成功、全套 CI/后台、原签名覆盖及真机条件依然待验收。
+
+## 2026-11-30 Beta.10 发布回执
+
+已发布 Android 0.2.0-beta.10（code 18），来源 `989df52d6f49cca8c11014a11216480f8c997d0c`。[开发验收 46295831860](https://github.com/yuuolo/prism-phone/actions/runs/46295831860)及[正式主分支 CI 46298542757](https://github.com/yuuolo/prism-phone/actions/runs/46298542757)全部成功。双系统各 38 项主回归、WS/gRPC 各一项，共 80 项设备测试；双架构 JNI、Debug/Release、Rust/JVM 与双 Lint 通过。Android 17 页大小 16384。已下载并核对官方摘要的两份设备归档，逐字段验证八份 180 秒报告的强制 IDLE、原 PID/VPN、三阶段冷 fake-IP DNS、严格 TLS/HTTP 200、断开不复活和负对照拒绝。
+
+发布签名包 27,698,795 字节，SHA-256 `51d263ff4546b7a7c67cd9d01e5267652e6f3efcb7207e163433fb9502ab5055`，原证书 SHA-256 `618f92202c7e120f365eebc928044ec68422bd12a26ba7337e43075336f6f1c0`，16 KiB zipalign 通过。主分支与开发验收的未签名 APK 逐字节相同；实际安装文件也回读匹配最终签名包。
+
+新建独立原签名样本 `PrismBeta2DirectCI`（5566），先安装实际发布 Beta.2（code 3，原 APK SHA-256 `6b27d0821a50d92b078b8bda258028b452d4c377f94f8f08a7877b3a2d77466f`），再通过应用按钮和系统 Update 直接覆盖至 code 18。另在原 `PrismInstallerCI`（5562）延续原 Beta.2 样本，从 code 14 经应用按钮、Only this time 和 Update 覆盖至 code 18。两者 UID/Keystore、旧节点凭据、标识、来源、收藏、选择和迁移规则均通过显式签名辅助验证，原应用数据从未清除。新旧两台原签名样本现在均为 code 18，后续不得卸载或清除；原 `PrismPhoneCI` 的 code 5 样本保持未动。
+
+Beta.2 的旧安装权限检查在 Android 17 的 Ask every time 下反复回到设置；本次临时选择 Always allow 完成安装，之后通过系统页面恢复 Ask every time 并核验。code 14 使用系统 Only this time，事后仍为 Ask every time。两次安装均从已经校验的本地缓存启动，不计为线上客户端检查/下载验收。code 14 覆盖后立即启动辅助 instrumentation 首次返回 Process crashed，保留 `artifacts/beta10-original-upgrade-early-instrumentation.log`；安装完成后复验通过，未据此宣称修复产品崩溃。
+
+发布前旧 CI 46278491769 的 provider 样例包含不支持的中间通配符，严格拒绝正确；改用固定 SHA 的有效 CIDR 样例，并把旧分流测试更新为实际热切换断言。随后 CI 46293393396 的 Android 17 全通过，Android 8 在开启 VPN 后误选评分相同的蜂窝网络而导致刷新失败。增加平分时优先以太网/Wi-Fi 的传输排序，保留已验证网络与 VPN 底层传输优先级；新增两项排序回归后，两端最终 CI 的真实 HTTPS provider 首次下载、VPN 中自身 UID 被拒绝时刷新、失败保持原快照与取消检查均通过。所有历史失败记录保留，不改为跳过。
+
+两个仓库的公开 APK、校验和及各自下载地址的 `android-update.json` 均以无认证正常 HTTPS 回读校验，版本/code/大小/摘要一致。桌面 latest 保持 v0.2.14，latest.json 摘要仍为 `159033e4f2fc69c2f7f663c5dff71a89069b72429f555d43e81867aa0aadaf14`。发布端 gh 的 HTTP/2 握手超时，通过仅对该进程设置 `GODEBUG=http2client=0` 完成；公开回读使用 Windows curl 的正常证书验证，未关闭 TLS。完整本地回执保存在 `artifacts/android-release-46298542757/`。
+
+仍为 Beta：真实设备、厂商长时后台/耗电、公网 IPv6 与局域网第二设备验收待补；不宣称全部 Clash/sing-box 兼容。Reality/Vision、Hysteria2、TUIC、WireGuard 等新增协议和 iOS/HarmonyOS NEXT 继续暂停。

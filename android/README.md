@@ -1,6 +1,6 @@
 # Prism Android
 
-独立原生 Kotlin 界面与 Android VpnService，内嵌 Rust prism-core。当前发布版本 [0.2.0-beta.8](https://github.com/yuuolo/prism-phone/releases/tag/android-v0.2.0-beta.8)，与桌面版本、设置、签名及更新渠道分开。原 11 项功能及前三批高级扩展处于 Beta 验证阶段，新增高级目标尚未全部完成，仍待真机验收。
+独立原生 Kotlin 界面与 Android VpnService，内嵌 Rust prism-core。当前发布版本 [0.2.0-beta.10](https://github.com/yuuolo/prism-phone/releases/tag/android-v0.2.0-beta.10)，与桌面版本、设置、签名及更新渠道分开。新增完整配置、JavaScript、providers、应用规则、热重载与多组/DNS 扩展；范围和限制见[发布说明](../docs/releases/android-0.2.0-beta.10.md)。新增高级目标尚未全部完成，仍待真机验收。
 
 ## 范围
 

@@ -2,7 +2,7 @@
 
 Prism 手机端独立仓库。当前交付 Android Beta，原生 Kotlin 界面、Android VpnService 和 Rust 内核。桌面端在 [yuuolo/prism](https://github.com/yuuolo/prism)。iOS/iPadOS 与 HarmonyOS NEXT 暂停开发。
 
-当前版本：[Android 0.2.0-beta.9](https://github.com/yuuolo/prism-phone/releases/tag/android-v0.2.0-beta.9)，包含原规划 11 项功能，以及候选组策略、自定义检测地址、按应用 VPN 分流和真实节点质量曲线和高级 DNS；[发布说明](docs/releases/android-0.2.0-beta.9.md)。新增七项高级目标尚未全部完成，见[高级路线](docs/android-advanced.md)。沿用原签名，兼容既有 Beta 覆盖升级。真机验收尚未完成，仍非稳定版。
+当前版本：[Android 0.2.0-beta.10](https://github.com/yuuolo/prism-phone/releases/tag/android-v0.2.0-beta.10)，增加完整配置运行、JavaScript 覆写、providers 快照、包名/UID 分流、热重载、多代理组和 DNS 扩展，并纳入已验收的 VMess TCP/WS/gRPC；[发布说明](docs/releases/android-0.2.0-beta.10.md)。双系统共 80 项设备测试和八份独立后台报告通过，原签名 Beta.2 直接覆盖升级验证通过。新增高级目标尚未全部完成，见[高级路线](docs/android-advanced.md)。真机验收尚未完成，仍非稳定版。
 
 - [Android 功能、构建和验证](android/README.md)
 - [完整版功能范围与验收标准](docs/android-full.md)：区分 Beta 已交付功能、软件验收与剩余真机条件。

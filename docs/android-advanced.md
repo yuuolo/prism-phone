@@ -1,17 +1,17 @@
-# Android 高级能力扩展（前三批已发布，当前 Beta.9）
+# Android 高级能力扩展（当前 Beta.10）
 
 2026-11-26 用户调整优先级：高级协议接入暂停，先完成完整配置与 JavaScript 脚本、高级分流、运行中修改、多代理组和 DNS。当前进度见 [完整配置工作记录](android-full-config.md)。
 
-用户现已将下列能力纳入 Android 开发目标，取代旧移动方案中相应的“不纳入”边界。当前公开安装包为 Beta.9，已交付候选组策略、应用 VPN 包含/排除、真实质量历史和高级 DNS；其余目标未全部完成；不能把内核已有代码、路线或导入成功当成手机已交付能力。已有签名、包名、更新地址、加密配置及节点标识继续兼容，iOS 与 HarmonyOS NEXT 暂停。
+当前公开安装包为 [Beta.10](releases/android-0.2.0-beta.10.md)，增加完整配置、providers、真实覆写脚本、应用规则、运行中修改和多组/DNS 扩展。新增目标仍未全部完成，暂不支持的配置语义明确拒绝。包名、原签名、更新通道和加密配置继续兼容；新增高级协议、iOS 与 HarmonyOS NEXT 继续暂停。以下表格为当前交付状态，后文保留带日期的历史开发记录。
 
 | 用户目标 | 接入与验收安排 | 当前状态 |
 | --- | --- | --- |
-| Reality/Vision、VMess、Hysteria2、TUIC、WireGuard、WS/gRPC | 快照已有协议代码，逐项核对参数保真、TCP/UDP socket 保护、严格认证、真实握手/载荷及网络恢复；通过后逐项开放导入 | 新增协议接入已暂停。VMess TCP/WS code 13 与 gRPC code 14 私有候选通过完整 CI 和原签名升级；code 14 CI 45683589159 双系统共 56 项、8 份独立后台报告通过，均未发布。Reality/Vision 工作独立保留且未完成 Android 验收 |
-| 完整 Clash/sing-box、providers、覆写、脚本 | 增加独立的完整配置模型与预览/校验；provider 缓存与下载有界；JavaScript 使用 Clash 配置覆写语义，修改生成的配置，资源/执行有上限，脚本失败保留旧配置 | 开发中：独立 Clash 文档、真实 JavaScript、严格引用校验、JNI 预览及加密草稿编辑已接入；主机文档/脚本 10 项、手机单元 42 项通过；CI 45771936781 双系统共 68 项与 8 份后台报告通过。仍是草稿/预览阶段，sing-box/providers/运行应用未完成 |
-| 更多规则、自定义代理组、规则集、按应用分流 | 自定义组图校验、规则集来源/大小校验；Android 按包/UID 适配，不把 PC 进程路径假装成 Android 程序标识；区分应用绕过 VPN 与 VPN 内按应用路由 | Beta.6/7 已发布应用包含/排除，完整 CI 通过；多组/规则集/应用指定代理仍待实现 |
-| 运行中切换与热重载 | 校验完成后原子切换，保留监听/TUN、选择与统计；失败不替换运行配置，回归旧会话及新连接 | 待实现；当前界面仍要求断开修改 |
-| 更多代理组、检测地址、fallback、负载均衡 | 第一批扩展已有候选组；后续完整配置模型承载多个自定义组 | 候选组首批已随 Beta.5 发布，Android 与完整 CI 已通过；尚非多个自定义组 |
-| DNS 上游/策略/fallback/hosts/IPv6 | 增加明确的 DNS 配置模型及防泄漏校验，验证 bootstrap、代理 DNS、双栈路由与网络恢复；不能仅移除 IPv6 拒绝规则 | Beta.8 已发布加密上游、分域策略、fallback 与 hosts，完整 CI 通过；IPv6 仍待完整双栈验收 |
+| Reality/Vision、VMess、Hysteria2、TUIC、WireGuard、WS/gRPC | 独立服务端认证、载荷、UDP、网络恢复及后台验收后逐项开放 | Beta.10 纳入已验收的 VMess AEAD TCP/WS/gRPC；Reality/Vision、Hysteria2、TUIC、WireGuard 等新增协议继续暂停 |
+| 完整 Clash/sing-box、providers、覆写、脚本 | 版本化源文档、固定快照、资源与下载限制、失败保留旧配置 | Beta.10 首批交付完整 Clash 运行、严格 sing-box 子集转换、HTTPS/导入 providers 与 QuickJS 覆写；不是全部配置语义兼容。限制见发布说明 |
+| 更多规则、自定义代理组、规则集、按应用分流 | 区分绕过 VPN 与 VPN 内包名/UID 规则；未知归属受控拒绝 | Beta.10 增加多组、规则集和 PACKAGE-NAME/UID；PC 进程路径不作为 Android 应用标识。Beta.6/7 的应用包含/排除继续保留 |
+| 运行中切换与热重载 | 原子校验后切换，失败保持原内核 | Beta.10 支持运行中模式、组选择和完整配置热重载；新连接使用新策略，已有流保留原路径。真实切网可重建链路 |
+| 更多代理组、检测地址、fallback、负载均衡 | 完整配置承载多个有界代理组和真实检测记录 | Beta.10 支持多个自定义组、手动检测、组质量曲线、consistent-hashing 与 round-robin；保留 url-test/fallback |
+| DNS 上游/策略/fallback/hosts/IPv6 | 核验代理 DNS、bootstrap、地址族和失败隔离 | Beta.10 完整配置 DNS、AAAA 与 IPv6-only hosts 到 SOCKS 出口通过软件验收；公网 IPv6、真实双网和耗电仍待验收 |
 | 应用流量、连接地图、节点质量曲线 | 按 Android 可用 API 获取归属；未知归属明确显示，限制采样和保留量，数据与连接生命周期一致 | Beta.6/7 已发布真实候选组质量历史，完整 CI 通过；应用流量和地图仍待实现 |
 
 第 8 项尚未提供内容，等待补充，不自行添加需求。

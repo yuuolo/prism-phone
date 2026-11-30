@@ -61,3 +61,11 @@ Beta.7 APK 24,241,771 字节，SHA-256 `e38c8502b1d32a8e2edc15d0f0c14798c318f8d0
 2026-11-19 发布 `0.2.0-beta.8`（code 10，9 仅本地候选未发布），源码 `17ac37a` 的[发布 CI 44461176843](https://github.com/yuuolo/prism-phone/actions/runs/44461176843)全部通过：双架构 Debug/Release、双 Lint、37 项手机 Rust、102 项 Linux 共享内核回归、7 项 Android 单元测试、双系统各 25 项及各自独立 180 秒 Doze。后台原始报告已核对强制 IDLE、进程/VPN 不变、冷 DNS、严格 TLS/HTTP 200、断开不复活及断开对照拒绝。原签名包从 Beta.7 code 8 经未发布候选 9、最终 10 连续通过应用按钮及系统 Only this time/Update 覆盖，保留原 Beta.2 的 UID、Keystore、节点/凭据/来源/收藏/选择与规则；应用包含名单及旧默认 DNS 保留，安装来源仍为 Ask every time。安装从已校验缓存开始，不算作本次线上检查/下载验收。最终 CI ZIP 官方摘要核对通过；两个仓库公开 APK、校验和及各自更新地址已回读一致，桌面 latest 仍为 v0.2.13。[发布说明](releases/android-0.2.0-beta.8.md)。
 
 APK 24,323,691 字节，SHA-256 `74c647770dc1060c876d9c178804aebb1b5b857b0a366f6d996f37ade2ce0882`。新增 DNS 模型为可选 version 1，旧配置保持默认；手机共享快照的 opt-in fake-IP hosts 与拨号覆盖详见 `android-dns.md`，默认不改变未启用该开关的旧行为，不同步修改桌面。
+
+## Beta.10 发布与升级回执
+
+2026-11-30 发布 0.2.0-beta.10（code 18），源码 989df52，正式 CI 46298542757 全部通过。Android 8/17 共 80 项设备测试及八份独立 180 秒报告通过；实际原签名包完成 Beta.2 直接覆盖与 code 14 覆盖，UID、Keystore、旧配置、节点来源与规则保留。旧 Beta.2 在 Android 17 安装时使用临时来源允许，事后恢复 Ask every time；code 14 使用系统按次授权。
+
+手机与旧仓库镜像同一 APK，大小 27,698,795 字节，SHA-256 51d263ff4546b7a7c67cd9d01e5267652e6f3efcb7207e163433fb9502ab5055。公开 APK、校验和与两个各用本仓库下载 URL 的兼容清单均回读一致；桌面 latest 仍为 v0.2.14。详情见[发布说明](releases/android-0.2.0-beta.10.md)及[完整配置记录](android-full-config.md)。
+
+本批 shared-core 的 checked Hub 回退、MRS 解压限制、应用归属、组策略/UDP 拒绝和 IPv6-only hosts 覆盖为手机快照局部修改，尚未同步桌面。同步时须保留本次路由、DNS、重载和后台回归。
