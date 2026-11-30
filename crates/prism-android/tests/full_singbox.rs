@@ -164,3 +164,25 @@ fn inline_rule_sets_preserve_single_rule_merge_and_multiple_rule_conjunction() {
     r["route"]["rule_set"][0]["rules"][0]["action"]=json!("reject");
     assert!(doc(r,"").preview().is_err());
 }
+
+#[test]
+fn inline_rule_set_non_grouped_fields_remain_and_instead_of_becoming_or(){
+    let mut r=base();
+    r["route"]["rule_set"]=json!([{"tag":"tcp-only","rules":[{"network":"tcp"}]}]);
+    r["route"]["rules"]=json!([{"network":"udp","rule_set":"tcp-only","outbound":"blocked"}]);
+    let p=doc(r,"").preview().unwrap().profile;
+    assert_eq!(target(&p,"example.test",443,None),"choice");
+}
+
+#[test]
+fn different_rule_sets_never_union_their_partially_satisfied_groups(){
+    let mut r=base();
+    r["route"]["rule_set"]=json!([
+        {"tag":"source","rules":[{"source_port":1234}]},
+        {"tag":"destination","rules":[{"domain":"example.test"}]}
+    ]);
+    r["route"]["rules"]=json!([{"source_port":9999,"ip_cidr":"203.0.113.0/24","rule_set":["source","destination"],"outbound":"blocked"}]);
+    let p=doc(r,"").preview().unwrap().profile;
+    assert_eq!(target(&p,"example.test",443,None),"choice");
+    assert_eq!(target(&p,"example.test",443,Some("203.0.113.1")),"REJECT");
+}

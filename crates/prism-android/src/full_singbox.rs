@@ -92,8 +92,25 @@ fn condition(v: &Value, depth: usize, sets: &HashMap<String, Vec<Value>>) -> Res
                 && rules[0].get("invert").is_none_or(|v| v == false);
             if single {
                 let mut merged = outer.clone();
+                let mut inner_other = Map::new();
                 for (key, value) in rules[0].as_object().unwrap() {
                     if key == "type" || key == "invert" {
+                        continue;
+                    }
+                    if !matches!(
+                        key.as_str(),
+                        "domain"
+                            | "domain_suffix"
+                            | "domain_keyword"
+                            | "domain_regex"
+                            | "ip_cidr"
+                            | "source_ip_cidr"
+                            | "port"
+                            | "port_range"
+                            | "source_port"
+                            | "source_port_range"
+                    ) {
+                        inner_other.insert(key.clone(), value.clone());
                         continue;
                     }
                     if let Some(old) = merged.get(key).cloned() {
@@ -109,7 +126,19 @@ fn condition(v: &Value, depth: usize, sets: &HashMap<String, Vec<Value>>) -> Res
                         merged[key] = value.clone();
                     }
                 }
-                alternatives.push(condition(&merged, depth + 1, sets)?);
+                let mut terms = Vec::new();
+                if merged
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "type" | "action" | "outbound"))
+                {
+                    terms.push(condition(&merged, depth + 1, sets)?);
+                }
+                if !inner_other.is_empty() {
+                    terms.push(condition(&Value::Object(inner_other), depth + 1, sets)?);
+                }
+                alternatives.push(combine("AND", terms)?);
             } else {
                 let mut terms = vec![combine(
                     "OR",

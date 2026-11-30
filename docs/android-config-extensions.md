@@ -4,7 +4,7 @@
 
 ## 配置兼容
 
-sing-box 增加 `route.rule_set` 的内联规则集及 `rule_set` 引用，支持已有域名、地址、端口、网络、包名和逻辑条件。单条且未反转的默认规则按 sing-box 语义与外层字段合并；多条或逻辑规则集内部为 OR，与外层其他条件组合，外层 invert 最后应用。不同规则集保持 OR。转换后的规则仍由实际 Router 校验。
+sing-box 增加 `route.rule_set` 的内联规则集及 `rule_set` 引用，支持已有域名、地址、端口、网络、包名和逻辑条件。单条且未反转的默认规则仅合并地址和端口条件组，内外层网络/包名等其他条件仍为 AND；多条或逻辑规则集内部为 OR，与外层其他条件组合，外层 invert 最后应用。不同规则集保持 OR，不允许跨集合拼接各自未完整满足的条件组。转换后的规则仍由实际 Router 校验。
 
 规则集不接受路由动作、空集合、重复 tag、缺失引用或未支持条件；最多 32 个集合、每集合 4096 条，逻辑深度和展开后的路由总字节数受限。远程/local source 与 SRS、复杂路由动作、拨号扩展仍未接入，不宣称完整 sing-box 兼容；现有 Clash YAML/text/MRS providers 继续可用。
 
@@ -30,4 +30,10 @@ sing-box 增加 `route.rule_set` 的内联规则集及 `rule_set` 引用，支�
 
 ## 验收状态
 
-本轮软件验收进行中；最终结果追加于此。真机切网、长时后台/耗电、公网 IPv6 和另一设备局域网共享条件仍待补齐。
+本地候选 `b3c22ef` 已通过 44 项手机 Rust、4 项文档、6 项脚本、9 项完整运行与 8 项 sing-box 专项，Windows 共享内核 92 项单元及真实 TCP/UDP 统计专项通过。额外的连接包名/UID 搜索断言也通过。双架构 JNI、Debug/Release、JVM、双 Lint（0 errors，35 warnings）及 Release 16 KiB zipalign 通过。
+
+API 26 和 API 37 / 16 KiB 各四项本地专项通过：历史 v1→v2 迁移、共享身份/清零与既有统计、真实 TUN 应用归属/页面/热重载、命名代理的真实公共 HTTPS provider 与 DIRECT 误选拒绝。两套页面截图已核对，记录为本地 `artifacts/extensions-targeted-api26.log`、`extensions-targeted-api37.log`。原签名升级样本未安装或清除，尚未把本轮调试安装当作升级兼容验收。
+
+保留首轮失败：两系统的应用排行界面用例误把统计周期 Spinner 作为滚动目标，保存的 XML/截图显示下拉菜单已打开；改为明确选择内容 ScrollView 后通过，没有删掉页面断言。本机物理网络的旧 provider 公开地址仍报 UnknownHostException，未将其改为跳过或合成成功；命名代理的公开 HTTPS 路径已经实际通过。另一次从 adb 启动第二个 uiautomator 与正在运行的 instrumentation 冲突，产生的是工具进程的 UiAutomationService 重复注册异常，未作为产品崩溃修复。后续页面取证由当前 instrumentation 自己完成。
+
+[首轮 CI 46407803957](https://github.com/yuuolo/prism-phone/actions/runs/46407803957)在构建期间主动取消，不能算作整轮通过。复核[上游规则集专项](https://github.com/SagerNet/sing-box/blob/testing/route/rule/rule_set_semantics_test.go)后增加了实际 Router 回归，原候选会将外层 UDP 与内层 TCP 错误合并为 OR，已保存失败结果 `artifacts/extensions-singbox-nongroup-before.log`；现仅合并四类地址/端口组，非分组条件独立 AND，并增加不同规则集不能跨集合拼接的测试。修正后的 sing-box 十项通过。最终候选仍须重新核对全套设备回归、公开物理网络 provider 和独立后台原始报告。真机切网、长时后台/耗电、公网 IPv6 和另一设备局域网共享条件仍待补齐。
