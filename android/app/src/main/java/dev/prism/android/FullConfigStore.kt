@@ -70,7 +70,7 @@ class FullConfigStore(context:Context) {
         synchronized(lock){val state=read(fallback);check(state.optString("revision","initial")==expected){"配置已变化，请重新打开"}
             state.put("draft",JSONObject(next.toString())).put("revision",UUID.randomUUID().toString());commit(state)}
     }
-    private fun download(request:JSONObject,deadline:Long):ByteArray {
+    private fun download(request:JSONObject,deadline:Long,continueWork:()->Boolean):ByteArray {
         val address=request.getString("url")
         val proxy=request.optString("proxy","DIRECT")
         val headers=request.optJSONObject("headers") ?: JSONObject()
@@ -78,6 +78,7 @@ class FullConfigStore(context:Context) {
         var url=URL(address)
         val origin=url
         repeat(5){
+            check(continueWork()&&!Thread.currentThread().isInterrupted){"provider 更新已取消"}
             require(url.protocol=="https"&&url.userInfo==null&&url.ref==null){"provider 地址或重定向不受支持"}
             if(LocalNetworkAccess.needsPermission(app,url.host))require(LocalNetworkAccess.granted(app)){"请先允许局域网访问，再更新此 provider"}
             val remaining=(deadline-android.os.SystemClock.elapsedRealtime()).coerceAtMost(15000).toInt();check(remaining>0){"provider 更新超时"}
@@ -117,7 +118,9 @@ class FullConfigStore(context:Context) {
                 else {
                     require(code==200){"provider 请求未成功，原配置保留"}
                     val out=ByteArrayOutputStream();c.inputStream.use {input->val b=ByteArray(16384);while(true){
+                        check(continueWork()&&!Thread.currentThread().isInterrupted){"provider 更新已取消"}
                         check(android.os.SystemClock.elapsedRealtime()<deadline){"provider 更新超时"}
+                        c.readTimeout=(deadline-android.os.SystemClock.elapsedRealtime()).coerceIn(1,15000).toInt()
                         val n=input.read(b);if(n<0)break;require(out.size()+n<=4*1024*1024){"provider 超过 4 MiB"};out.write(b,0,n)
                     }}
                     require(out.size()>0){"provider 返回空内容"};return out.toByteArray()
@@ -126,28 +129,68 @@ class FullConfigStore(context:Context) {
         }
         error("provider 重定向次数过多")
     }
-    fun prepare(document:JSONObject,useCache:Boolean):Prepared {
-        val plan=JSONObject(CoreBridge.documentControl(JSONObject().put("action","plan").put("document",document).toString()))
+    fun prepare(document:JSONObject,useCache:Boolean,continueWork:()->Boolean={true}):Prepared {
+        fun continuing(){check(continueWork()&&!Thread.currentThread().isInterrupted){"provider 更新已取消"}}
+        continuing()
+        var plan=JSONObject(CoreBridge.documentControl(JSONObject().put("action","plan").put("document",document).toString()))
         require(!plan.has("error")){plan.optString("error")}
-        val stored=load();val previous=stored.optJSONObject("cache") ?: JSONObject();val imports=stored.optJSONObject("imports") ?: JSONObject();val cache=JSONObject();val requests=plan.getJSONArray("requests")
+        val stored=load();val previous=stored.optJSONObject("cache") ?: JSONObject();val imports=stored.optJSONObject("imports") ?: JSONObject();val cache=JSONObject()
+        val allRequests=mutableListOf<JSONObject>();val seen=mutableSetOf<String>()
         val deadline=android.os.SystemClock.elapsedRealtime()+90000;var total=0L
-        for(i in 0 until requests.length()) {
-            val r=requests.getJSONObject(i);val key=r.getString("key")
-            if(useCache||r.optString("kind")=="file"){val content=imports.optString(key).ifEmpty{previous.optString(key)};require(content.isNotEmpty()){"缺少匹配的 provider 缓存，请先更新或导入"};cache.put(key,content)}
-            else {
-                require(r.optString("kind")=="http"){"文件 provider 请先导入内容，不能自动读取配置内路径"}
-                val bytes=try{download(r,deadline)}catch(_:Exception){throw IllegalStateException("provider 更新失败，原配置保留；请检查下载代理、请求头、重定向、证书和文件大小。指定代理须先连接已有配置，不会回退直连")}
-                total+=bytes.size;require(total<=16*1024*1024){"provider 总大小超过 16 MiB"};cache.put(key,Base64.encodeToString(bytes,Base64.NO_WRAP))
+        val acquire:(JSONArray)->JSONObject={requests->
+            val phaseCache=JSONObject()
+            for(i in 0 until requests.length()) {
+                continuing()
+                val r=requests.getJSONObject(i);val key=r.getString("key")
+                require(seen.add(key)&&seen.size<=32){"两阶段外部资源重复或超过 32 项"};allRequests.add(r)
+                val bytes=if(useCache||r.optString("kind")=="file"){
+                    val content=imports.optString(key).ifEmpty{previous.optString(key)}
+                    require(content.isNotEmpty()&&content.length<=4*1024*1024*4/3+8){"缺少匹配的 provider 缓存或内容超限，请先更新或导入"}
+                    Base64.decode(content,Base64.NO_WRAP)
+                }else{
+                    require(r.optString("kind")=="http"){"文件 provider 请先导入内容，不能自动读取配置内路径"}
+                    try{download(r,deadline,continueWork)}catch(_:Exception){throw IllegalStateException("provider 更新失败，原配置保留；请检查下载代理、请求头、重定向、证书和文件大小。指定代理须先连接已有配置，不会回退直连")}
+                }
+                total+=bytes.size;require(bytes.isNotEmpty()&&bytes.size<=4*1024*1024&&total<=16*1024*1024){"外部资源单项超过 4 MiB 或合计超过 16 MiB"}
+                val encoded=Base64.encodeToString(bytes,Base64.NO_WRAP);cache.put(key,encoded);phaseCache.put(key,encoded)
             }
+            phaseCache
         }
+        var providerCache=acquire(plan.getJSONArray("requests"))
+        if(plan.optString("phase")=="singbox-source"){
+            continuing()
+            plan=JSONObject(CoreBridge.documentControl(JSONObject().put("action","resolveSources").put("document",plan.getJSONObject("document")).put("contents",providerCache).toString()))
+            require(!plan.has("error")){plan.optString("error")}
+            require(plan.getString("phase")=="clash"){"远程规则集未解析完成"}
+            providerCache=acquire(plan.getJSONArray("requests"))
+        }
+        continuing()
         val profile=cipher.load()
         val response=JSONObject(CoreBridge.documentControl(JSONObject().put("action","prepare").put("document",plan.getJSONObject("document"))
-            .put("contents",cache).put("home",app.filesDir.absolutePath).put("geodata",profile.optJSONObject("geodata"))
+            .put("contents",providerCache).put("home",app.filesDir.absolutePath).put("geodata",profile.optJSONObject("geodata"))
             .put("adblock",profile.optJSONObject("adblock")).toString()))
         require(!response.has("error")){response.optString("error")}
         checkApps(response.optBoolean("needsApps"),response.optJSONArray("packages") ?: JSONArray())
-        val interval=(0 until requests.length()).map{requests.getJSONObject(it)}.filter{it.optString("kind")=="http"&&it.optLong("interval")>0}.minOfOrNull{it.getLong("interval").coerceAtLeast(60)} ?: 0
+        val interval=allRequests.filter{it.optString("kind")=="http"&&it.optLong("interval")>0}.minOfOrNull{it.getLong("interval").coerceAtLeast(60)} ?: 0
         return Prepared(document,response,cache,interval)
+    }
+    fun providerImports(document:JSONObject):JSONArray{
+        val plan=JSONObject(CoreBridge.documentControl(JSONObject().put("action","plan").put("document",document).toString()))
+        require(!plan.has("error")){plan.optString("error")}
+        val requests=plan.getJSONArray("requests")
+        if(plan.optString("phase")!="singbox-source")return requests
+        val state=load();val contents=JSONObject()
+        for(i in 0 until requests.length()){
+            val key=requests.getJSONObject(i).getString("key")
+            val value=state.optJSONObject("imports")?.optString(key).orEmpty().ifEmpty{state.optJSONObject("cache")?.optString(key).orEmpty()}
+            if(value.isEmpty())return requests
+            contents.put(key,value)
+        }
+        val resolved=JSONObject(CoreBridge.documentControl(JSONObject().put("action","resolveSources").put("document",plan.getJSONObject("document")).put("contents",contents).toString()))
+        if(!resolved.has("error")){
+            val extra=resolved.getJSONArray("requests");for(i in 0 until extra.length())requests.put(extra.getJSONObject(i))
+        }
+        return requests
     }
     private fun checkApps(needed:Boolean,packages:JSONArray) {
         if(!needed)return
@@ -192,7 +235,7 @@ class FullConfigStore(context:Context) {
         val before=load();if(!before.optBoolean("enabled")||!alive())return
         val revision=before.optString("revision");val active=before.getJSONObject("active")
         try {
-            val prepared=prepare(active.getJSONObject("document"),false);if(!alive())return
+            val prepared=prepare(active.getJSONObject("document"),false,alive);if(!alive())return
             if(prepared.result.getString("digest")==active.optString("digest")) {
                 synchronized(lock){val current=read(JSONObject());if(current.optString("revision")!=revision||!current.optBoolean("enabled")||!alive())return
                     current.put("cache",prepared.cache).put("providerNotice","").put("nextRefreshAt",if(prepared.refreshSeconds>0)System.currentTimeMillis()+prepared.refreshSeconds*1000 else 0);commit(current)}

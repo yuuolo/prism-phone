@@ -98,6 +98,7 @@ class ConfigDocumentActivity : Activity() {
         work {
             val response=JSONObject(CoreBridge.previewDocument(doc.toString()));require(!response.has("error")){response.optString("error")}
             if(persist){FullConfigStore(this).saveDraft(expected,doc);expected=FullConfigStore(this).load().getString("revision")}
+            if(response.optInt("pendingResources")>0)return@work "${if(persist)"已保存加密草稿"else "远程资源声明检查通过"}：${response.getInt("pendingResources")} 个远程 sing-box 规则集待下载。下载后才会转换规则、执行脚本并完整校验；尚未应用到 VPN。"
             val prefix=if(persist) "已保存加密草稿" else "预览校验通过"
             "$prefix：${response.getInt("nodes")} 个静态节点、${response.getInt("groups")} 个组、${response.getInt("rules")} 条规则。尚未应用到 VPN。"
         }
@@ -122,8 +123,7 @@ class ConfigDocumentActivity : Activity() {
     private fun chooseProvider() {
         val doc=document()
         work {
-            val p=JSONObject(CoreBridge.documentControl(JSONObject().put("action","plan").put("document",doc).toString()))
-            require(!p.has("error")){p.optString("error")};val requests=p.getJSONArray("requests")
+            val requests=FullConfigStore(this).providerImports(doc)
             require(requests.length()>0){"此配置没有外部 provider"}
             // Persist edits through the encrypted store before leaving for the system picker.
             val store=FullConfigStore(this)

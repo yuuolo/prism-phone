@@ -1,6 +1,6 @@
 # Android 配置、Providers 与应用可视化扩展
 
-当前工作区为 Beta.11 候选（code 19），完整软件 CI 已通过，公开版本仍为 Beta.10。本轮未修改包名、签名配置、加密配置和新旧更新通道；尚未执行候选的原签名实际覆盖升级。新增协议、iOS 与 HarmonyOS NEXT 继续暂停。
+当前工作区继续开发 Beta.11 远程 JSON source 规则集候选 code 20，见[远程规则集](android-remote-rules.md)；下文完整软件 CI 回执对应此前 code 19。公开版本仍为 Beta.10，尚未执行候选的原签名实际覆盖升级。新增协议、iOS 与 HarmonyOS NEXT 继续暂停。
 
 ## 配置兼容
 

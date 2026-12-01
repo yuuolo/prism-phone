@@ -406,6 +406,10 @@ pub extern "system" fn Java_dev_prism_android_CoreBridge_documentControl(
                             .map_err(|_| anyhow::anyhow!("配置文档无效"))?;
                     Ok(serde_json::to_value(crate::full::plan(&d)?)?)
                 }
+                Some("resolveSources")=>{
+                    let contents:std::collections::BTreeMap<String,String>=serde_json::from_value(v["contents"].clone()).map_err(|_|anyhow::anyhow!("远程规则集缓存无效"))?;
+                    Ok(serde_json::to_value(crate::remote_rules::resolve(&v["document"],&contents)?)?)
+                }
                 Some("prepare") => {
                     let contents: std::collections::BTreeMap<String, String> =
                         serde_json::from_value(v["contents"].clone())
@@ -878,6 +882,12 @@ pub extern "system" fn Java_dev_prism_android_CoreBridge_previewDocument(
         let Ok(doc) = serde_json::from_str::<crate::document::Document>(&raw) else {
             return json!({"error":"配置文档格式无效"});
         };
+        let pending=(||->anyhow::Result<usize>{Ok(crate::remote_rules::requests(&doc.root()?)?.len())})();
+        match pending {
+            Ok(n) if n>0=>return json!({"activated":false,"pendingResources":n}),
+            Err(e)=>return json!({"error":e.to_string()}),
+            _=>{}
+        }
         match doc.preview() {
             Ok(result) => json!({
                 "document": serde_json::from_str::<Value>(&result.json).unwrap(),

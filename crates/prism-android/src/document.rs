@@ -24,7 +24,7 @@ pub struct Preview {
 }
 
 impl Document {
-    pub fn preview(&self) -> Result<Preview> {
+    pub(crate) fn root(&self) -> Result<Value> {
         ensure!(self.version == 1, "不支持的配置文档版本");
         ensure!(
             self.source.len() <= crate::script::MAX_CONFIG,
@@ -34,8 +34,18 @@ impl Document {
             self.name.len() <= 256 && !self.name.trim().is_empty(),
             "配置名称无效"
         );
-        let mut root = crate::yaml_document::parse(&self.source)?;
+        ensure!(
+            self.script.len() <= crate::script::MAX_SCRIPT,
+            "脚本超过大小限制"
+        );
+        let root = crate::yaml_document::parse(&self.source)?;
         ensure!(root.is_object(), "配置须为对象");
+        Ok(root)
+    }
+    pub fn preview(&self) -> Result<Preview> {
+        self.preview_root(self.root()?)
+    }
+    pub(crate) fn preview_root(&self, mut root: Value) -> Result<Preview> {
         if root.get("outbounds").is_some() || root.get("inbounds").is_some() {
             root = crate::full_singbox::convert(root)?;
         }
@@ -58,6 +68,10 @@ impl Document {
 
 pub(crate) fn shape(root: &Value) -> Result<()> {
     ensure!(root.is_object(), "覆写结果须为配置对象");
+    ensure!(
+        root.get("prism-pending-singbox").is_none(),
+        "远程规则集尚未解析，不能运行占位配置"
+    );
     ensure!(
         root.get("outbounds").is_none() && root.get("inbounds").is_none(),
         "覆写不能改变配置格式"
@@ -133,7 +147,10 @@ pub(crate) fn references(p: &Profile) -> Result<()> {
             g.proxies.iter().all(|n| names.contains(n.as_str())),
             "代理组引用不存在的节点或组"
         );
-        ensure!(!g.proxies.iter().any(|n|n=="GLOBAL"),"代理组不能引用 GLOBAL 形成隐式循环");
+        ensure!(
+            !g.proxies.iter().any(|n| n == "GLOBAL"),
+            "代理组不能引用 GLOBAL 形成隐式循环"
+        );
         ensure!(
             g.use_providers
                 .iter()
@@ -174,12 +191,12 @@ pub(crate) fn references(p: &Profile) -> Result<()> {
         .filter_map(|(i, &n)| (n == 0).then_some(i))
         .collect();
     let mut visited = 0;
-    let mut depth=vec![0usize;p.groups.len()];
+    let mut depth = vec![0usize; p.groups.len()];
     while let Some(i) = ready.pop() {
         visited += 1;
         for &j in &edges[i] {
-            depth[j]=depth[j].max(depth[i]+1);
-            ensure!(depth[j]<15,"代理组嵌套超过内核可解析深度");
+            depth[j] = depth[j].max(depth[i] + 1);
+            ensure!(depth[j] < 15, "代理组嵌套超过内核可解析深度");
             degree[j] -= 1;
             if degree[j] == 0 {
                 ready.push(j);

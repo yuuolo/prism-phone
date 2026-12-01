@@ -15,6 +15,7 @@ pub mod geodata;
 pub mod local_proxy;
 pub mod profile;
 pub mod provider_download;
+pub mod remote_rules;
 #[cfg(any(target_os = "android", test))]
 mod recovery;
 pub mod routing;

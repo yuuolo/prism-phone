@@ -28,20 +28,28 @@ pub struct Request {
 pub struct Plan {
     pub document: Value,
     pub requests: Vec<Request>,
+    pub phase: String,
 }
-fn fingerprint(kind: &str, name: &str, spec: &Value) -> String {
+pub(crate) fn fingerprint(kind: &str, name: &str, spec: &Value) -> String {
     format!("{:x}", Sha256::digest(format!("{kind}\n{name}\n{spec}")))
 }
 pub fn plan(document: &crate::document::Document) -> Result<Plan> {
-    let preview = document.preview()?;
+    let raw=document.root()?;
+    let sources=crate::remote_rules::requests(&raw)?;
+    if !sources.is_empty(){return Ok(Plan{document:serde_json::json!({"prism-pending-singbox":document}),requests:sources,phase:"singbox-source".into()});}
+    plan_root(document,raw)
+}
+pub(crate) fn plan_root(document:&crate::document::Document,raw:Value)->Result<Plan>{
+    let preview = document.preview_root(raw)?;
     let root: Value = serde_json::from_str(&preview.json)?;
     let requests = requests(&root)?;
     Ok(Plan {
         document: root,
         requests,
+        phase:"clash".into(),
     })
 }
-fn requests(root: &Value) -> Result<Vec<Request>> {
+pub(crate) fn requests(root: &Value) -> Result<Vec<Request>> {
     let mut out = Vec::new();
     for kind in ["proxy-providers", "rule-providers"] {
         for (name, spec) in root

@@ -27,6 +27,21 @@ class FullConfigStoreTest {
             FullConfigStore(context).load() // Restore the in-process metadata cache as well.
         }
     }
+    @Test fun remoteDraftAndImportedSourcesResolveBeforeScriptGeneratedFileProviders() = isolated {store->
+        val source="""{"outbounds":[{"type":"socks","tag":"edge","server":"127.0.0.1","server_port":9},{"type":"direct","tag":"local"}],"route":{"final":"edge","rule_set":[{"type":"remote","tag":"remote","format":"source","url":"https://example.test/rules.json","download_detour":"local"}],"rules":[{"rule_set":"remote","outbound":"local"}]}}"""
+        val script="function main(c){if(!c.rules.some(function(r){return r.indexOf('DOMAIN,remote.test')>=0;}))throw Error('unresolved');c['rule-providers']={followup:{type:'file',path:'../../never-read',behavior:'domain'}};c.rules.unshift('RULE-SET,followup,REJECT');return c;}"
+        val doc=document(source).put("script",script)
+        val preview=JSONObject(CoreBridge.previewDocument(doc.toString()));assertFalse(preview.getBoolean("activated"));assertEquals(1,preview.getInt("pendingResources"));assertFalse(preview.has("document"))
+        store.saveDraft(store.load().optString("revision","initial"),doc)
+        assertTrue(runCatching{store.prepare(doc,true)}.isFailure)
+        val first=store.providerImports(doc);assertEquals(1,first.length())
+        store.importProvider(store.load().getString("revision"),first.getJSONObject(0).getString("key"),Base64.encodeToString("{\"version\":1,\"rules\":[{\"domain\":\"remote.test\"}]}".toByteArray(),Base64.NO_WRAP))
+        val both=store.providerImports(doc);assertEquals(2,both.length());assertEquals("file",both.getJSONObject(1).getString("kind"))
+        store.importProvider(store.load().getString("revision"),both.getJSONObject(1).getString("key"),Base64.encodeToString("payload: ['+.ads.test']".toByteArray(),Base64.NO_WRAP))
+        val prepared=store.prepare(doc,true);assertEquals(2,prepared.cache.length());assertEquals(86400L,prepared.refreshSeconds)
+        assertFalse(prepared.result.getJSONObject("snapshot").toString().contains("prism-pending-singbox"))
+        assertFalse(JSONObject(CoreBridge.status()).optBoolean("running"))
+    }
     @Test fun encryptedDraftRejectsStaleWritesAndDoesNotTouchLegacyCiphertext() = isolated { store ->
         val doc=document("label: private-full-document-marker\nrules: ['MATCH,DIRECT']")
         store.saveDraft(store.load().optString("revision","initial"),doc)

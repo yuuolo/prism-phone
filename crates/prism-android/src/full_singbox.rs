@@ -19,6 +19,10 @@ fn text<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow::anyhow!("sing-box 缺少有效字符串字段"))
 }
+pub(crate) fn check_headless(rule:&Value)->Result<()> {
+    ensure!(rule.get("action").is_none()&&rule.get("outbound").is_none(),"规则集不能包含路由动作");
+    condition(rule,0,&HashMap::new())?;Ok(())
+}
 fn strings(v: &Value) -> Result<Vec<String>> {
     let items = match v {
         Value::Array(a) => a.clone(),
